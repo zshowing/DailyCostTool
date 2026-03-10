@@ -1,6 +1,7 @@
 const STORAGE_KEY = "daily-cost-tool:v1";
 const GROUP_STATE_KEY = "daily-cost-tool:groups:v1";
 const VIEW_STATE_KEY = "daily-cost-tool:view:v1";
+const DEFAULT_TEMPLATE_URL = "./default-template.json";
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 const statusText = {
@@ -36,6 +37,8 @@ const elements = {
   timelineScroll: document.getElementById("timelineScroll"),
   timelineCanvas: document.getElementById("timelineCanvas"),
   timelineLegend: document.getElementById("timelineLegend"),
+  exportTemplateBtn: document.getElementById("exportTemplateBtn"),
+  importTemplateBtn: document.getElementById("importTemplateBtn"),
   saveTimelineBtn: document.getElementById("saveTimelineBtn"),
 };
 
@@ -54,12 +57,13 @@ let isExportingTimeline = false;
 
 init();
 
-function init() {
+async function init() {
   loadItems();
   loadGroupState();
   loadViewState();
   renderToday();
   bindEvents();
+  await loadDefaultTemplateIfEmpty();
   renderAll();
 }
 
@@ -73,6 +77,8 @@ function bindEvents() {
   elements.timelineScroll.addEventListener("pointermove", onTimelineHover);
   elements.timelineScroll.addEventListener("pointerleave", onTimelineLeave);
   elements.timelineScroll.addEventListener("scroll", onTimelineScroll, { passive: true });
+  elements.exportTemplateBtn?.addEventListener("click", exportTemplateFile);
+  elements.importTemplateBtn?.addEventListener("click", importTemplateFile);
   elements.saveTimelineBtn.addEventListener("click", exportTimelineImage);
 }
 
@@ -726,7 +732,7 @@ function onTimelineHover(event) {
 function onTimelineLeave() {
   pointerInTimeline = false;
   lastPointerViewX = null;
-  hideCostTooltip();
+  clearTimelineHover();
 }
 
 function onTimelineScroll() {
@@ -1037,6 +1043,116 @@ function exportTimelineImage() {
     elements.saveTimelineBtn?.removeAttribute("disabled");
   };
   img.src = url;
+}
+
+async function exportTemplateFile() {
+  if (!items.length) {
+    window.alert("暂无可导出的模板数据。");
+    return;
+  }
+  const payload = {
+    version: 1,
+    items,
+    exportedAt: new Date().toISOString(),
+  };
+  const content = JSON.stringify(payload, null, 2);
+  const filename = "default-template.json";
+
+  if (window.showSaveFilePicker) {
+    try {
+      const handle = await window.showSaveFilePicker({
+        suggestedName: filename,
+        types: [
+          {
+            description: "JSON 文件",
+            accept: { "application/json": [".json"] },
+          },
+        ],
+      });
+      const writable = await handle.createWritable();
+      await writable.write(content);
+      await writable.close();
+      window.alert("已保存为默认模板。");
+      return;
+    } catch (error) {
+      if (error && error.name === "AbortError") {
+        return;
+      }
+      console.error("保存模板失败:", error);
+    }
+  }
+
+  const blob = new Blob([content], { type: "application/json;charset=utf-8" });
+  triggerDownloadFromBlob(blob, filename);
+  window.alert("已导出模板文件，请将其放入项目目录以便下次默认加载。");
+}
+
+async function importTemplateFile() {
+  const file = await pickJsonFile();
+  if (!file) {
+    return;
+  }
+  let data;
+  try {
+    data = JSON.parse(await file.text());
+  } catch (error) {
+    window.alert("模板文件解析失败，请确认是有效的 JSON。");
+    return;
+  }
+  const templateItems = Array.isArray(data) ? data : Array.isArray(data.items) ? data.items : [];
+  if (!templateItems.length) {
+    window.alert("模板文件中没有可用数据。");
+    return;
+  }
+  if (items.length) {
+    const ok = window.confirm("导入模板会覆盖当前数据，是否继续？");
+    if (!ok) {
+      return;
+    }
+  }
+  items = templateItems;
+  saveItems();
+  renderAll();
+}
+
+async function pickJsonFile() {
+  if (window.showOpenFilePicker) {
+    try {
+      const [handle] = await window.showOpenFilePicker({
+        types: [
+          {
+            description: "JSON 文件",
+            accept: { "application/json": [".json"] },
+          },
+        ],
+        multiple: false,
+      });
+      if (!handle) {
+        return null;
+      }
+      return await handle.getFile();
+    } catch (error) {
+      if (error && error.name === "AbortError") {
+        return null;
+      }
+      console.error("选择模板文件失败:", error);
+      window.alert("选择模板文件失败。");
+      return null;
+    }
+  }
+
+  return new Promise((resolve) => {
+    const input = document.createElement("input");
+    input.type = "file";
+    input.accept = "application/json";
+    input.style.display = "none";
+    input.addEventListener("change", () => {
+      resolve(input.files && input.files[0] ? input.files[0] : null);
+      input.remove();
+    });
+    document.body.appendChild(input);
+    input.click();
+  });
 }
 
 function triggerDownloadFromBlob(blob, filename) {
@@ -1459,6 +1575,27 @@ function loadItems() {
   } catch (error) {
     console.error("读取本地数据失败:", error);
     items = [];
+  }
+}
+
+async function loadDefaultTemplateIfEmpty() {
+  if (items.length) {
+    return;
+  }
+  try {
+    const response = await fetch(DEFAULT_TEMPLATE_URL, { cache: "no-store" });
+    if (!response.ok) {
+      return;
+    }
+    const data = await response.json();
+    const templateItems = Array.isArray(data) ? data : Array.isArray(data.items) ? data.items : [];
+    if (!templateItems.length) {
+      return;
+    }
+    items = templateItems;
+    saveItems();
+  } catch (error) {
+    console.warn("默认模板加载失败:", error);
   }
 }
 

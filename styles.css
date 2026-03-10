@@ -63,10 +63,14 @@ body {
 
 .hero-actions {
   display: flex;
-  justify-content: space-between;
+  justify-content: flex-end;
   align-items: center;
-  gap: 10px;
+  gap: 6px;
   flex-wrap: wrap;
+}
+
+#todayLabel {
+  margin-right: auto;
 }
 
 .panel {

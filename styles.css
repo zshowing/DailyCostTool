@@ -484,6 +484,104 @@ th {
   pointer-events: none;
 }
 
+.lane-group {
+  transition: transform 0.28s ease;
+  transform: translateY(0);
+}
+
+.timeline-lane-wrap {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 100%;
+  height: 100%;
+  transition: transform 0.28s ease;
+  transform: translateY(0);
+  pointer-events: none;
+}
+
+.timeline-lane-wrap .timeline-node {
+  pointer-events: auto;
+}
+
+.upgrade-path {
+  opacity: 0.85;
+  transition: opacity 0.2s ease;
+}
+
+.upgrade-path.is-hidden {
+  opacity: 0;
+}
+
+.upgrade-path.is-dimmed {
+  opacity: 0.2;
+}
+
+.morph-path {
+  opacity: 0;
+  transition: opacity 0.2s ease;
+}
+
+.morph-path.is-visible {
+  opacity: 1;
+}
+
+
+.lane-spotlight {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 0;
+  opacity: 0;
+  background: transparent;
+  border-top: 0;
+  border-bottom: 0;
+  transition: height 0.28s ease, top 0.28s ease, opacity 0.2s ease;
+  pointer-events: none;
+  z-index: 1;
+}
+
+.lane-spotlight.is-active {
+  opacity: 1;
+}
+
+
+.cost-marker {
+  position: absolute;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  transform: translate(-50%, -50%);
+  box-shadow: 0 0 0 4px #ffffff;
+  opacity: 0;
+  transition: opacity 0.15s ease;
+  pointer-events: none;
+  z-index: 4;
+}
+
+.cost-marker.is-active {
+  opacity: 1;
+}
+
+.cost-tooltip {
+  position: absolute;
+  padding: 4px 8px;
+  font-size: 0.72rem;
+  color: #ffffff;
+  background: #0f172a;
+  border-radius: 8px;
+  transform: translate(-50%, -105%);
+  opacity: 0;
+  transition: opacity 0.15s ease;
+  pointer-events: none;
+  white-space: nowrap;
+  z-index: 4;
+}
+
+.cost-tooltip.is-active {
+  opacity: 1;
+}
+
 .timeline-node {
   position: absolute;
   display: flex;
@@ -491,6 +589,11 @@ th {
   width: 24px;
   height: 24px;
   transform: translate(-12px, -12px);
+  z-index: 3;
+}
+
+.timeline-node:hover {
+  z-index: 6;
 }
 
 .node-dot {
@@ -519,6 +622,22 @@ th {
   pointer-events: none;
   transition: opacity 0.18s ease, transform 0.18s ease;
   z-index: 2;
+  isolation: isolate;
+}
+
+.timeline-node:hover .node-card {
+  z-index: 7;
+  mix-blend-mode: normal;
+}
+
+.node-label {
+  position: absolute;
+  top: 16px;
+  left: 50%;
+  transform: translateX(-50%);
+  font-size: 0.7rem;
+  color: #64748b;
+  white-space: nowrap;
 }
 
 .timeline-node:hover .node-card {

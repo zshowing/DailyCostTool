@@ -42,6 +42,13 @@ let items = [];
 let editingId = null;
 let collapsedGroups = new Set();
 let currentView = "list";
+let timelineLanes = [];
+let activeTimelineGroupId = null;
+let timelineSeriesMap = new Map();
+let timelineLayout = null;
+let lastPointerX = 0;
+let lastPointerY = 0;
+const morphAnimations = new Map();
 
 init();
 
@@ -61,6 +68,8 @@ function bindEvents() {
   elements.clearAllBtn.addEventListener("click", clearAllData);
   elements.itemTableBody.addEventListener("click", onTableAction);
   elements.viewTabs.addEventListener("click", onViewTabClick);
+  elements.timelineScroll.addEventListener("pointermove", onTimelineHover);
+  elements.timelineScroll.addEventListener("pointerleave", clearTimelineHover);
 }
 
 function onSubmit(event) {
@@ -426,16 +435,19 @@ function renderTimeline() {
   const containerWidth = elements.listPanel?.clientWidth || elements.timelineScroll?.clientWidth || 900;
   const canvasWidth = Math.max(containerWidth, axisWidth + leftPadding + rightPadding);
   const laneGap = 72;
-  const topPadding = 60;
-  const bottomPadding = 60;
+  const laneExpand = 90;
+  const topPadding = 60 + laneExpand / 2;
+  const bottomPadding = 60 + laneExpand / 2;
   const laneCount = Math.max(1, groups.length);
   const canvasHeight = topPadding + bottomPadding + (laneCount - 1) * laneGap;
   const curveOffsetBase = Math.min(14, Math.floor(laneGap / 3));
 
   const legendItems = [];
-  const nodes = [];
-  const paths = [];
-  const axisLines = [];
+  const laneHtml = [];
+  const svgGroups = [];
+  timelineLanes = [];
+  timelineSeriesMap = new Map();
+  timelineLayout = { leftPadding, axisWidth, laneGap, topPadding, laneExpand };
 
   const yearLineHeight = Math.max(120, canvasHeight - 80);
   const yearTop = 20;
@@ -463,19 +475,19 @@ function renderTimeline() {
     const points = [];
     const axisY = topPadding + index * laneGap;
     const labelAbove = index % 2 === 0;
-    const direction = index % 2 === 0 ? -1 : 1;
-    const offset = direction * (curveOffsetBase + (index % 3) * 4);
+    const offset = -(curveOffsetBase + (index % 3) * 4);
+    const lineLift = 10;
 
-    axisLines.push(`
-      <div class="axis-line axis-lane" style="left:${leftPadding}px; width:${axisWidth}px; top:${axisY}px;"></div>
-      <div class="axis-type axis-left" style="left:${leftPadding}px; top:${axisY - 14}px;">
-        ${escapeHtml(title)}
-      </div>
-      <div class="axis-type axis-right" style="left:${leftPadding + axisWidth}px; top:${axisY - 14}px;">
-        ${escapeHtml(title)}
-      </div>
-    `);
+    timelineLanes.push({
+      id: group.id,
+      index,
+      baseY: axisY,
+      delta: 0,
+      currentTop: axisY - laneGap / 2,
+      currentBottom: axisY + laneGap / 2,
+    });
 
+    const groupNodes = [];
     chain.forEach((item, itemIndex) => {
       const itemDate = dateAtMidnight(item.purchaseDate);
       if (!itemDate) {
@@ -492,9 +504,10 @@ function renderTimeline() {
       const stackOffset = (itemIndex % 3) * 8;
 
       const cardTop = labelAbove ? -(68 + stackOffset) : 18 + stackOffset;
-      nodes.push(`
+      groupNodes.push(`
         <div class="timeline-node ${labelClass}" style="left:${x}px; top:${axisY}px;">
           <span class="node-dot" style="background:${color};"></span>
+          <div class="node-label">${escapeHtml(item.name)}</div>
           <div class="node-card" style="top:${cardTop}px;">
             <div class="node-title">${escapeHtml(item.name)}</div>
             <div class="node-meta">${escapeHtml(statusLabel)} | ${escapeHtml(dateRange)}</div>
@@ -503,6 +516,7 @@ function renderTimeline() {
       `);
     });
 
+    let groupUpgradePath = "";
     if (points.length >= 2) {
       let path = `M ${points[0].x} ${points[0].y}`;
       for (let i = 1; i < points.length; i += 1) {
@@ -514,25 +528,112 @@ function renderTimeline() {
         const c2x = curr.x - delta;
         path += ` C ${c1x} ${controlY} ${c2x} ${controlY} ${curr.x} ${curr.y}`;
       }
-      paths.push(
-        `<path d="${path}" fill="none" stroke="${color}" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" opacity="0.85"></path>`,
-      );
+      groupUpgradePath = `<path class="upgrade-path" data-group-id="${group.id}" d="${path}" fill="none" stroke="${color}" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"></path>`;
     }
+
+    let groupMorphPath = "";
+    const series = buildGroupCostSeries(group.items, minDate, maxDate);
+    if (series.length >= 2) {
+      const costs = series.map((point) => point.cost);
+      const firstCost = costs[0];
+      const currentCost = costs[costs.length - 1];
+      const averageCost = costs.reduce((sum, value) => sum + value, 0) / costs.length;
+      const maxExcludingFirst = Math.max(...costs.slice(1));
+      let minCost = currentCost * 0.8;
+      let maxCost = maxExcludingFirst * 1.2;
+      if (!Number.isFinite(minCost) || !Number.isFinite(maxCost)) {
+        minCost = Math.min(...costs);
+        maxCost = Math.max(...costs);
+      }
+      if (minCost > maxCost) {
+        const tmp = minCost;
+        minCost = maxCost;
+        maxCost = tmp;
+      }
+      if (minCost === maxCost) {
+        minCost -= 1;
+        maxCost += 1;
+      }
+      const chartHeight = Math.min(44, laneGap / 2 - 6);
+      const baseY = axisY - 8;
+      const topY = baseY - chartHeight;
+      let costPath = "";
+      const pointsForTooltip = [];
+      series.forEach((point, idx) => {
+        const offsetDays = diffDays(minDate, point.date);
+        const x = leftPadding + (offsetDays / totalDays) * axisWidth;
+        let y = baseY - chartHeight * 0.5;
+        if (maxCost > minCost) {
+          const t = (point.cost - minCost) / (maxCost - minCost);
+          const clamped = Math.min(1, Math.max(0, t));
+          const eased = Math.log1p(clamped * 9) / Math.log1p(9);
+          y = baseY - eased * chartHeight;
+        }
+        pointsForTooltip.push({ x, y, cost: point.cost, date: point.date });
+        costPath += `${idx === 0 ? "M" : " L"} ${x} ${y}`;
+      });
+      groupCostPath = `<path class="cost-path" data-group-id="${group.id}" d="${costPath}" fill="none" stroke="${color}" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"></path>`;
+      const morphUpgrade = pointsForTooltip.map((point) => ({ x: point.x, y: axisY - lineLift }));
+      const morphCost = pointsForTooltip.map((point) => ({ x: point.x, y: point.y }));
+      const morphPath = buildPathFromPoints(morphUpgrade);
+      groupMorphPath = `<path class="morph-path" data-group-id="${group.id}" d="${morphPath}" fill="none" stroke="${color}" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"></path>`;
+
+      timelineSeriesMap.set(group.id, {
+        points: pointsForTooltip,
+        minCost,
+        maxCost,
+        averageCost,
+        firstCost,
+        currentCost,
+        maxExcludingFirst,
+        baseY,
+        topY,
+        axisY,
+        color,
+        title,
+        morphUpgrade,
+        morphCost,
+        morphState: "upgrade",
+      });
+    }
+
+    laneHtml.push(`
+      <div class="timeline-lane-wrap" data-group-id="${group.id}">
+        <div class="axis-line axis-lane" style="left:${leftPadding}px; width:${axisWidth}px; top:${axisY}px;"></div>
+        <div class="axis-type axis-left" style="left:${leftPadding}px; top:${axisY - 14}px;">
+          ${escapeHtml(title)}
+        </div>
+        <div class="axis-type axis-right" style="left:${leftPadding + axisWidth}px; top:${axisY - 14}px;">
+          ${escapeHtml(title)}
+        </div>
+        ${groupNodes.join("")}
+      </div>
+    `);
+
+    svgGroups.push(`
+      <g class="lane-group" data-group-id="${group.id}">
+        ${groupUpgradePath}
+        ${groupMorphPath}
+      </g>
+    `);
   });
 
   elements.timelineLegend.innerHTML = legendItems.join("");
   elements.timelineCanvas.style.height = `${canvasHeight}px`;
   elements.timelineCanvas.style.width = `${canvasWidth}px`;
   elements.timelineCanvas.innerHTML = `
-    ${axisLines.join("")}
     <div class="axis-label axis-start" style="left:${leftPadding}px; top:${topPadding - 28}px;">${escapeHtml(minDateString)}</div>
     <div class="axis-label axis-end" style="left:${leftPadding + axisWidth}px; top:${topPadding - 28}px;">${escapeHtml(maxDateString)}</div>
     ${yearTicks.join("")}
     <svg class="timeline-svg" width="${canvasWidth}" height="${canvasHeight}" viewBox="0 0 ${canvasWidth} ${canvasHeight}">
-      ${paths.join("")}
+      ${svgGroups.join("")}
     </svg>
-    ${nodes.join("")}
+    ${laneHtml.join("")}
+    <div class="lane-spotlight" id="laneSpotlight"></div>
+    <div class="cost-marker" id="costMarker"></div>
+    <div class="cost-tooltip" id="costTooltip"></div>
   `;
+  updateTimelinePaths();
 }
 
 function formatReplacement(item) {
@@ -561,6 +662,263 @@ function onViewTabClick(event) {
     return;
   }
   setView(view);
+}
+
+function onTimelineHover(event) {
+  if (currentView !== "timeline" || !elements.timelineCanvas) {
+    return;
+  }
+  const rect = elements.timelineCanvas.getBoundingClientRect();
+  if (!rect.height) {
+    return;
+  }
+  const y = event.clientY - rect.top;
+  const scrollLeft = elements.timelineScroll?.scrollLeft || 0;
+  const x = event.clientX - rect.left + scrollLeft;
+  lastPointerX = event.clientX - rect.left + scrollLeft;
+  lastPointerY = event.clientY - rect.top;
+  const expand = 70;
+  const activeLane = timelineLanes.find((entry) => entry.id === activeTimelineGroupId);
+  const lane = activeLane && y >= activeLane.currentTop - expand / 2 && y <= activeLane.currentBottom + expand / 2
+    ? activeLane
+    : timelineLanes.find((entry) => y >= entry.currentTop && y <= entry.currentBottom);
+  if (lane) {
+    setActiveTimelineGroup(lane.id);
+    updateCostTooltip(x);
+  } else {
+    clearTimelineHover();
+  }
+}
+
+function setActiveTimelineGroup(groupId) {
+  if (activeTimelineGroupId === groupId) {
+    return;
+  }
+  activeTimelineGroupId = groupId;
+  updateTimelinePaths();
+}
+
+function clearTimelineHover() {
+  if (!activeTimelineGroupId) {
+    return;
+  }
+  activeTimelineGroupId = null;
+  updateTimelinePaths();
+  hideCostTooltip();
+}
+
+function updateTimelinePaths() {
+  if (!elements.timelineCanvas) {
+    return;
+  }
+  const upgradePaths = elements.timelineCanvas.querySelectorAll(".upgrade-path");
+  const morphPaths = elements.timelineCanvas.querySelectorAll(".morph-path");
+  for (const path of upgradePaths) {
+    const isActive = path.dataset.groupId === activeTimelineGroupId;
+    path.classList.toggle("is-hidden", Boolean(activeTimelineGroupId) && isActive);
+    path.classList.toggle("is-dimmed", Boolean(activeTimelineGroupId) && !isActive);
+  }
+  for (const path of morphPaths) {
+    const groupId = path.dataset.groupId;
+    if (!groupId) {
+      continue;
+    }
+    const isActive = groupId === activeTimelineGroupId;
+    if (isActive) {
+      animateMorph(groupId, "cost");
+    } else {
+      animateMorph(groupId, "upgrade");
+    }
+  }
+
+  applyLaneOffsets();
+  updateActiveLaneOverlay();
+}
+
+function applyLaneOffsets() {
+  if (!elements.timelineCanvas || !timelineLayout) {
+    return;
+  }
+  const expand = timelineLayout.laneExpand || 0;
+  const activeIndex = timelineLanes.findIndex((entry) => entry.id === activeTimelineGroupId);
+  for (const lane of timelineLanes) {
+    let delta = 0;
+    if (activeIndex >= 0) {
+      if (lane.index < activeIndex) {
+        delta = -expand / 2;
+      } else if (lane.index > activeIndex) {
+        delta = expand / 2;
+      }
+    }
+    lane.delta = delta;
+    const axisY = lane.baseY + delta;
+    lane.currentTop = axisY - timelineLayout.laneGap / 2;
+    lane.currentBottom = axisY + timelineLayout.laneGap / 2;
+
+    const wrap = elements.timelineCanvas.querySelector(
+      `.timeline-lane-wrap[data-group-id="${lane.id}"]`,
+    );
+    if (wrap) {
+      wrap.style.transform = `translateY(${delta}px)`;
+    }
+    const g = elements.timelineCanvas.querySelector(
+      `.lane-group[data-group-id="${lane.id}"]`,
+    );
+    if (g) {
+      g.style.transform = `translateY(${delta}px)`;
+    }
+  }
+}
+
+function animateMorph(groupId, target) {
+  const series = timelineSeriesMap.get(groupId);
+  if (!series) {
+    return;
+  }
+  const path = elements.timelineCanvas.querySelector(`.morph-path[data-group-id="${groupId}"]`);
+  if (!path) {
+    return;
+  }
+
+  if (series.morphState === target) {
+    if (target === "cost") {
+      path.classList.add("is-visible");
+    } else {
+      path.classList.remove("is-visible");
+    }
+    return;
+  }
+
+  if (morphAnimations.has(groupId)) {
+    cancelAnimationFrame(morphAnimations.get(groupId));
+    morphAnimations.delete(groupId);
+  }
+
+  const fromPoints = series.morphState === "cost" ? series.morphCost : series.morphUpgrade;
+  const toPoints = target === "cost" ? series.morphCost : series.morphUpgrade;
+  const duration = 320;
+  const start = performance.now();
+
+  path.classList.add("is-visible");
+
+  const step = (now) => {
+    const t = Math.min(1, (now - start) / duration);
+    const eased = t < 0.5 ? 2 * t * t : -1 + (4 - 2 * t) * t;
+    const current = fromPoints.map((pt, idx) => {
+      const to = toPoints[idx] || pt;
+      return {
+        x: pt.x + (to.x - pt.x) * eased,
+        y: pt.y + (to.y - pt.y) * eased,
+      };
+    });
+    path.setAttribute("d", buildPathFromPoints(current));
+    if (t < 1) {
+      const raf = requestAnimationFrame(step);
+      morphAnimations.set(groupId, raf);
+    } else {
+      series.morphState = target;
+      if (target === "upgrade") {
+        path.classList.remove("is-visible");
+      }
+      morphAnimations.delete(groupId);
+    }
+  };
+
+  const raf = requestAnimationFrame(step);
+  morphAnimations.set(groupId, raf);
+}
+
+function updateActiveLaneOverlay() {
+  const spotlight = elements.timelineCanvas.querySelector("#laneSpotlight");
+  if (!spotlight || !timelineLayout) {
+    return;
+  }
+  if (!activeTimelineGroupId) {
+    spotlight.classList.remove("is-active");
+    return;
+  }
+  const lane = timelineLanes.find((entry) => entry.id === activeTimelineGroupId);
+  const series = timelineSeriesMap.get(activeTimelineGroupId);
+  if (!lane || !series) {
+    spotlight.classList.remove("is-active");
+    return;
+  }
+
+  const expand = 90;
+  const height = timelineLayout.laneGap + expand;
+  const axisY = lane.baseY + (lane.delta || 0);
+  spotlight.style.top = `${axisY - height / 2}px`;
+  spotlight.style.height = `${height}px`;
+  spotlight.classList.add("is-active");
+}
+
+function updateCostTooltip(x) {
+  const series = timelineSeriesMap.get(activeTimelineGroupId);
+  const tooltip = elements.timelineCanvas.querySelector("#costTooltip");
+  const marker = elements.timelineCanvas.querySelector("#costMarker");
+  if (!series || !tooltip || !marker) {
+    return;
+  }
+  const lane = timelineLanes.find((entry) => entry.id === activeTimelineGroupId);
+  const deltaY = lane ? lane.delta || 0 : 0;
+  const points = series.points;
+  if (!points.length) {
+    hideCostTooltip();
+    return;
+  }
+  const first = points[0];
+  const last = points[points.length - 1];
+  if (x < first.x || x > last.x) {
+    hideCostTooltip();
+    return;
+  }
+  let leftIndex = 0;
+  let rightIndex = points.length - 1;
+  if (x <= points[0].x) {
+    leftIndex = 0;
+    rightIndex = 0;
+  } else if (x >= points[rightIndex].x) {
+    leftIndex = rightIndex;
+    rightIndex = rightIndex;
+  } else {
+    for (let i = 0; i < points.length - 1; i += 1) {
+      if (x >= points[i].x && x <= points[i + 1].x) {
+        leftIndex = i;
+        rightIndex = i + 1;
+        break;
+      }
+    }
+  }
+
+  const left = points[leftIndex];
+  const right = points[rightIndex];
+  let t = 0;
+  if (right && left && right.x !== left.x) {
+    t = (x - left.x) / (right.x - left.x);
+  }
+  const interpY = (right ? left.y + t * (right.y - left.y) : left.y) + deltaY;
+  const interpCost = right ? left.cost + t * (right.cost - left.cost) : left.cost;
+
+  marker.style.left = `${x}px`;
+  marker.style.top = `${interpY}px`;
+  marker.style.background = series.color;
+  marker.classList.add("is-active");
+
+  tooltip.style.left = `${lastPointerX}px`;
+  tooltip.style.top = `${interpY}px`;
+  tooltip.textContent = `${formatCurrency(interpCost)} / 天`;
+  tooltip.classList.add("is-active");
+}
+
+function hideCostTooltip() {
+  const tooltip = elements.timelineCanvas.querySelector("#costTooltip");
+  const marker = elements.timelineCanvas.querySelector("#costMarker");
+  if (tooltip) {
+    tooltip.classList.remove("is-active");
+  }
+  if (marker) {
+    marker.classList.remove("is-active");
+  }
 }
 
 function setView(view) {
@@ -964,6 +1322,17 @@ function diffDays(startDate, endDate) {
   return Math.max(0, diff);
 }
 
+function buildPathFromPoints(points) {
+  if (!points.length) {
+    return "";
+  }
+  const parts = [`M ${points[0].x} ${points[0].y}`];
+  for (let i = 1; i < points.length; i += 1) {
+    parts.push(`L ${points[i].x} ${points[i].y}`);
+  }
+  return parts.join(" ");
+}
+
 function buildYearTicks(minDate, maxDate) {
   const ticks = [];
   const startYear = minDate.getFullYear();
@@ -975,6 +1344,88 @@ function buildYearTicks(minDate, maxDate) {
     }
   }
   return ticks;
+}
+
+function buildMonthlyTicks(minDate, maxDate) {
+  const ticks = [];
+  const cursor = new Date(minDate.getFullYear(), minDate.getMonth(), 1);
+  while (cursor <= maxDate) {
+    ticks.push(formatDate(cursor));
+    cursor.setMonth(cursor.getMonth() + 1);
+  }
+  return ticks;
+}
+
+function buildGroupCostSeries(groupItems, minDate, maxDate) {
+  const dateSet = new Set();
+  for (const item of groupItems) {
+    if (item.purchaseDate) {
+      dateSet.add(item.purchaseDate);
+    }
+    if (item.soldDate) {
+      dateSet.add(item.soldDate);
+    }
+    if (item.retiredDate) {
+      dateSet.add(item.retiredDate);
+    }
+  }
+  for (const tick of buildMonthlyTicks(minDate, maxDate)) {
+    dateSet.add(tick);
+  }
+
+  const dates = Array.from(dateSet).sort();
+  const series = [];
+
+  for (const dateStr of dates) {
+    const t = dateAtMidnight(dateStr);
+    if (!t || t < minDate || t > maxDate) {
+      continue;
+    }
+    let totalPurchase = 0;
+    let totalSold = 0;
+    let totalDays = 0;
+
+    for (const item of groupItems) {
+      if (!item.purchaseDate || !Number.isFinite(item.purchasePrice)) {
+        continue;
+      }
+      const purchase = dateAtMidnight(item.purchaseDate);
+      if (!purchase || t < purchase) {
+        continue;
+      }
+
+      totalPurchase += item.purchasePrice;
+
+      let usageEnd = t;
+      if (item.status === "sold" && item.soldDate) {
+        const soldDate = dateAtMidnight(item.soldDate);
+        if (soldDate && t >= soldDate) {
+          totalSold += Number.isFinite(item.soldPrice) ? item.soldPrice : 0;
+          usageEnd = soldDate;
+        }
+      }
+      if (item.status === "retired" && item.retiredDate) {
+        const retiredDate = dateAtMidnight(item.retiredDate);
+        if (retiredDate && t >= retiredDate) {
+          usageEnd = retiredDate;
+        }
+      }
+
+      const days = diffDays(purchase, usageEnd);
+      totalDays += days;
+    }
+
+    if (totalDays <= 0) {
+      continue;
+    }
+
+    const cost = (totalPurchase - totalSold) / totalDays;
+    if (Number.isFinite(cost)) {
+      series.push({ date: t, cost });
+    }
+  }
+
+  return series;
 }
 
 function dateAtMidnight(dateString) {

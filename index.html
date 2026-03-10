@@ -82,26 +82,40 @@
       <section class="panel">
         <div class="list-header">
           <h2>物品列表</h2>
+          <div class="view-tabs" id="viewTabs">
+            <button type="button" class="tab active" data-view="list">列表</button>
+            <button type="button" class="tab" data-view="timeline">时间线</button>
+          </div>
           <p id="summaryText">共 0 件</p>
         </div>
-        <div class="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th>物品</th>
-                <th>状态</th>
-                <th>接替关系</th>
-                <th>计算说明</th>
-                <th>平均每天成本</th>
-                <th>操作</th>
-              </tr>
-            </thead>
-            <tbody id="itemTableBody">
-              <tr>
-                <td colspan="6" class="empty">还没有数据，请先新增一件物品。</td>
-              </tr>
-            </tbody>
-          </table>
+        <div id="listPanel">
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>物品</th>
+                  <th>状态</th>
+                  <th>接替关系</th>
+                  <th>计算说明</th>
+                  <th>平均每天成本</th>
+                  <th>操作</th>
+                </tr>
+              </thead>
+              <tbody id="itemTableBody">
+                <tr>
+                  <td colspan="6" class="empty">还没有数据，请先新增一件物品。</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+        <div id="timelinePanel" class="hidden">
+          <div class="timeline-legend" id="timelineLegend"></div>
+          <div class="timeline-scroll" id="timelineScroll">
+            <div class="timeline-canvas" id="timelineCanvas">
+              <div class="timeline-placeholder">还没有数据，请先新增一件物品。</div>
+            </div>
+          </div>
         </div>
       </section>
     </main>

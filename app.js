@@ -36,6 +36,7 @@ const elements = {
   timelineScroll: document.getElementById("timelineScroll"),
   timelineCanvas: document.getElementById("timelineCanvas"),
   timelineLegend: document.getElementById("timelineLegend"),
+  saveTimelineBtn: document.getElementById("saveTimelineBtn"),
 };
 
 let items = [];
@@ -46,9 +47,10 @@ let timelineLanes = [];
 let activeTimelineGroupId = null;
 let timelineSeriesMap = new Map();
 let timelineLayout = null;
-let lastPointerX = 0;
-let lastPointerY = 0;
+let lastPointerViewX = null;
+let pointerInTimeline = false;
 const morphAnimations = new Map();
+let isExportingTimeline = false;
 
 init();
 
@@ -69,7 +71,9 @@ function bindEvents() {
   elements.itemTableBody.addEventListener("click", onTableAction);
   elements.viewTabs.addEventListener("click", onViewTabClick);
   elements.timelineScroll.addEventListener("pointermove", onTimelineHover);
-  elements.timelineScroll.addEventListener("pointerleave", clearTimelineHover);
+  elements.timelineScroll.addEventListener("pointerleave", onTimelineLeave);
+  elements.timelineScroll.addEventListener("scroll", onTimelineScroll, { passive: true });
+  elements.saveTimelineBtn.addEventListener("click", exportTimelineImage);
 }
 
 function onSubmit(event) {
@@ -446,11 +450,24 @@ function renderTimeline() {
   const laneHtml = [];
   const svgGroups = [];
   timelineLanes = [];
-  timelineSeriesMap = new Map();
-  timelineLayout = { leftPadding, axisWidth, laneGap, topPadding, laneExpand };
-
   const yearLineHeight = Math.max(120, canvasHeight - 80);
   const yearTop = 20;
+
+  timelineSeriesMap = new Map();
+  timelineLayout = {
+    leftPadding,
+    axisWidth,
+    laneGap,
+    topPadding,
+    laneExpand,
+    minDate,
+    maxDate,
+    totalDays,
+    canvasWidth,
+    canvasHeight,
+    yearTop,
+    yearLineHeight,
+  };
   const yearTicks = buildYearTicks(minDate, maxDate).map((tick) => {
     const offset = diffDays(minDate, tick.date);
     const x = leftPadding + (offset / totalDays) * axisWidth;
@@ -668,26 +685,57 @@ function onTimelineHover(event) {
   if (currentView !== "timeline" || !elements.timelineCanvas) {
     return;
   }
-  const rect = elements.timelineCanvas.getBoundingClientRect();
+  if (!timelineLayout) {
+    return;
+  }
+  const rect = elements.timelineScroll.getBoundingClientRect();
   if (!rect.height) {
     return;
   }
-  const y = event.clientY - rect.top;
   const scrollLeft = elements.timelineScroll?.scrollLeft || 0;
-  const x = event.clientX - rect.left + scrollLeft;
-  lastPointerX = event.clientX - rect.left + scrollLeft;
-  lastPointerY = event.clientY - rect.top;
+  const scrollTop = elements.timelineScroll?.scrollTop || 0;
+  const viewX = event.clientX - rect.left;
+  const y = event.clientY - rect.top + scrollTop;
+  const x = viewX + scrollLeft;
+  lastPointerViewX = viewX;
+  pointerInTimeline = true;
   const expand = 70;
+  const getLaneBounds = (lane) => {
+    const series = timelineSeriesMap.get(lane.id);
+    const curveTop = series ? series.topY - 16 : lane.currentTop;
+    const top = Math.min(lane.currentTop, curveTop);
+    const bottom = Math.max(lane.currentBottom, lane.baseY + timelineLayout.laneGap / 2) + 12;
+    return { top, bottom };
+  };
   const activeLane = timelineLanes.find((entry) => entry.id === activeTimelineGroupId);
-  const lane = activeLane && y >= activeLane.currentTop - expand / 2 && y <= activeLane.currentBottom + expand / 2
+  const activeBounds = activeLane ? getLaneBounds(activeLane) : null;
+  const lane = activeBounds && y >= activeBounds.top - expand / 2 && y <= activeBounds.bottom + expand / 2
     ? activeLane
-    : timelineLanes.find((entry) => y >= entry.currentTop && y <= entry.currentBottom);
+    : timelineLanes.find((entry) => {
+      const bounds = getLaneBounds(entry);
+      return y >= bounds.top && y <= bounds.bottom;
+    });
   if (lane) {
     setActiveTimelineGroup(lane.id);
     updateCostTooltip(x);
   } else {
-    clearTimelineHover();
+    hideCostTooltip();
   }
+}
+
+function onTimelineLeave() {
+  pointerInTimeline = false;
+  lastPointerViewX = null;
+  hideCostTooltip();
+}
+
+function onTimelineScroll() {
+  if (!pointerInTimeline || !activeTimelineGroupId || lastPointerViewX == null) {
+    return;
+  }
+  const scrollLeft = elements.timelineScroll?.scrollLeft || 0;
+  const x = lastPointerViewX + scrollLeft;
+  updateCostTooltip(x);
 }
 
 function setActiveTimelineGroup(groupId) {
@@ -904,7 +952,7 @@ function updateCostTooltip(x) {
   marker.style.background = series.color;
   marker.classList.add("is-active");
 
-  tooltip.style.left = `${lastPointerX}px`;
+  tooltip.style.left = `${x}px`;
   tooltip.style.top = `${interpY}px`;
   tooltip.textContent = `${formatCurrency(interpCost)} / 天`;
   tooltip.classList.add("is-active");
@@ -921,10 +969,156 @@ function hideCostTooltip() {
   }
 }
 
+function exportTimelineImage() {
+  if (isExportingTimeline) {
+    return;
+  }
+  if (!timelineLayout || !items.length || !elements.timelineCanvas) {
+    window.alert("暂无可导出的时间线数据。");
+    return;
+  }
+  const svgString = buildTimelineSnapshotSvg();
+  if (!svgString.trim()) {
+    window.alert("导出失败：无法生成时间线快照。");
+    return;
+  }
+  const svgBlob = new Blob([svgString], { type: "image/svg+xml;charset=utf-8" });
+  const url = URL.createObjectURL(svgBlob);
+  const img = new Image();
+  img.crossOrigin = "anonymous";
+  isExportingTimeline = true;
+  elements.saveTimelineBtn?.setAttribute("disabled", "true");
+  img.onload = () => {
+    const scale = window.devicePixelRatio || 1;
+    const canvas = document.createElement("canvas");
+    canvas.width = timelineLayout.canvasWidth * scale;
+    canvas.height = timelineLayout.canvasHeight * scale;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) {
+      URL.revokeObjectURL(url);
+      return;
+    }
+    ctx.scale(scale, scale);
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(0, 0, timelineLayout.canvasWidth, timelineLayout.canvasHeight);
+    ctx.drawImage(img, 0, 0);
+    const filename = `timeline-${todayString()}.png`;
+    try {
+      canvas.toBlob((blob) => {
+        if (blob) {
+          triggerDownloadFromBlob(blob, filename);
+        } else {
+          try {
+            const dataUrl = canvas.toDataURL("image/png");
+            triggerDownloadFromDataUrl(dataUrl, filename);
+          } catch (error) {
+            const svgFilename = `timeline-${todayString()}.svg`;
+            triggerDownloadFromSvg(svgString, svgFilename);
+            window.alert("浏览器限制导致无法导出 PNG，已改为导出 SVG。");
+          }
+        }
+        URL.revokeObjectURL(url);
+        isExportingTimeline = false;
+        elements.saveTimelineBtn?.removeAttribute("disabled");
+      });
+    } catch (error) {
+      const svgFilename = `timeline-${todayString()}.svg`;
+      triggerDownloadFromSvg(svgString, svgFilename);
+      window.alert("浏览器限制导致无法导出 PNG，已改为导出 SVG。");
+      URL.revokeObjectURL(url);
+      isExportingTimeline = false;
+      elements.saveTimelineBtn?.removeAttribute("disabled");
+    }
+  };
+  img.onerror = () => {
+    URL.revokeObjectURL(url);
+    window.alert("导出失败，请重试。");
+    isExportingTimeline = false;
+    elements.saveTimelineBtn?.removeAttribute("disabled");
+  };
+  img.src = url;
+}
+
+function triggerDownloadFromBlob(blob, filename) {
+  const link = document.createElement("a");
+  link.download = filename;
+  link.href = URL.createObjectURL(blob);
+  link.style.display = "none";
+  document.body.appendChild(link);
+  link.click();
+  setTimeout(() => {
+    URL.revokeObjectURL(link.href);
+    link.remove();
+  }, 0);
+}
+
+function triggerDownloadFromDataUrl(dataUrl, filename) {
+  const link = document.createElement("a");
+  link.download = filename;
+  link.href = dataUrl;
+  link.style.display = "none";
+  document.body.appendChild(link);
+  link.click();
+  setTimeout(() => {
+    link.remove();
+  }, 0);
+}
+
+function triggerDownloadFromSvg(svgString, filename) {
+  const svgBlob = new Blob([svgString], { type: "image/svg+xml;charset=utf-8" });
+  triggerDownloadFromBlob(svgBlob, filename);
+}
+
+function buildTimelineSnapshotSvg() {
+  const root = elements.timelineCanvas;
+  if (!root) {
+    return "";
+  }
+  const clone = cloneWithInlineStyles(root);
+  clone.style.width = `${timelineLayout.canvasWidth}px`;
+  clone.style.height = `${timelineLayout.canvasHeight}px`;
+  clone.setAttribute("xmlns", "http://www.w3.org/1999/xhtml");
+
+  const wrapper = document.createElement("div");
+  wrapper.setAttribute("xmlns", "http://www.w3.org/1999/xhtml");
+  wrapper.appendChild(clone);
+
+  const serializer = new XMLSerializer();
+  const html = serializer.serializeToString(wrapper);
+  return `
+    <svg xmlns="http://www.w3.org/2000/svg" width="${timelineLayout.canvasWidth}" height="${timelineLayout.canvasHeight}" viewBox="0 0 ${timelineLayout.canvasWidth} ${timelineLayout.canvasHeight}">
+      <foreignObject width="100%" height="100%">${html}</foreignObject>
+    </svg>
+  `;
+}
+
+function cloneWithInlineStyles(source) {
+  const clone = source.cloneNode(true);
+  const sourceNodes = [source, ...source.querySelectorAll("*")];
+  const cloneNodes = [clone, ...clone.querySelectorAll("*")];
+  sourceNodes.forEach((node, index) => {
+    const target = cloneNodes[index];
+    if (!target) {
+      return;
+    }
+    const computed = getComputedStyle(node);
+    let cssText = "";
+    for (const prop of computed) {
+      cssText += `${prop}:${computed.getPropertyValue(prop)};`;
+    }
+    target.setAttribute("style", cssText);
+  });
+  return clone;
+}
+
 function setView(view) {
+  const prevView = currentView;
   currentView = view;
   saveViewState();
   applyViewState();
+  if (prevView === "timeline" && view !== "timeline") {
+    clearTimelineHover();
+  }
   if (currentView === "timeline") {
     renderTimeline();
   }
@@ -934,6 +1128,7 @@ function applyViewState() {
   const isTimeline = currentView === "timeline";
   elements.listPanel.classList.toggle("hidden", isTimeline);
   elements.timelinePanel.classList.toggle("hidden", !isTimeline);
+  elements.saveTimelineBtn.classList.toggle("hidden", !isTimeline);
 
   for (const tab of elements.viewTabs.querySelectorAll(".tab")) {
     tab.classList.toggle("active", tab.dataset.view === currentView);
@@ -1357,6 +1552,10 @@ function buildMonthlyTicks(minDate, maxDate) {
 }
 
 function buildGroupCostSeries(groupItems, minDate, maxDate) {
+  const groupEndDate = getGroupSeriesEndDate(groupItems);
+  if (!groupEndDate) {
+    return [];
+  }
   const dateSet = new Set();
   for (const item of groupItems) {
     if (item.purchaseDate) {
@@ -1380,6 +1579,9 @@ function buildGroupCostSeries(groupItems, minDate, maxDate) {
     const t = dateAtMidnight(dateStr);
     if (!t || t < minDate || t > maxDate) {
       continue;
+    }
+    if (t > groupEndDate) {
+      break;
     }
     let totalPurchase = 0;
     let totalSold = 0;
@@ -1426,6 +1628,24 @@ function buildGroupCostSeries(groupItems, minDate, maxDate) {
   }
 
   return series;
+}
+
+function getGroupSeriesEndDate(groupItems) {
+  let endDate = null;
+  for (const item of groupItems) {
+    const endStr = getItemEndDate(item);
+    if (!endStr) {
+      continue;
+    }
+    const end = dateAtMidnight(endStr);
+    if (!end) {
+      continue;
+    }
+    if (!endDate || end > endDate) {
+      endDate = end;
+    }
+  }
+  return endDate;
 }
 
 function dateAtMidnight(dateString) {

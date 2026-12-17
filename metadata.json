@@ -1,0 +1,5 @@
+{
+  "name": "Daily Cost Tool",
+  "description": "个人物品日均使用成本追踪与升级链时间线分析工具，支持本地持久化、换新接替抵扣与触屏交互体验。",
+  "requestFramePermissions": []
+}

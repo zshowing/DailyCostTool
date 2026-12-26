@@ -8,7 +8,7 @@ import {
   RotateCcw,
   Trash2,
 } from 'lucide-react';
-import type { Item, ItemGroup, ItemStatus } from '../types/item';
+import type { DisplayItemGroup, Item, ItemStatus } from '../types/item';
 import {
   STATUS_LABELS,
   calculateGroupCost,
@@ -19,7 +19,7 @@ import {
 import { formatShortDuration } from '../utils/date';
 
 interface ItemListViewProps {
-  groups: ItemGroup[];
+  groups: DisplayItemGroup[];
   totalItemCount: number;
   itemsById: Map<string, Item>;
   collapsedGroups: Set<string>;
@@ -109,9 +109,11 @@ export function ItemListView({
   return (
     <div className="space-y-4">
       {groups.map((group) => {
-        const groupCalc = calculateGroupCost(group.items, todayStr);
+        const groupCalc = calculateGroupCost(group.fullItems, todayStr);
         const isCollapsed = collapsedGroups.has(group.id);
-        const isMulti = group.items.length > 1;
+        const totalInChain = group.fullItems.length;
+        const isMulti = totalInChain > 1;
+        const isPartialMatch = group.items.length < totalInChain;
 
         return (
           <section
@@ -139,7 +141,8 @@ export function ItemListView({
                       {group.title}
                     </h2>
                     <span className="text-xs text-slate-500 dark:text-slate-400">
-                      {isMulti ? `升级链 ${group.items.length} 代` : '单件物品'}
+                      {isMulti ? `升级链 ${totalInChain} 代` : '单件物品'}
+                      {isPartialMatch ? ` · 匹配 ${group.items.length} 件` : ''}
                     </span>
                   </div>
                   {groupCalc.ok ? (
@@ -196,7 +199,7 @@ export function ItemListView({
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
-                      {group.items.map((item, idx) => {
+                      {group.items.map((item) => {
                         const calc = calculateItemCost(item, itemsById, todayStr);
                         const source = item.replacementOfId
                           ? itemsById.get(item.replacementOfId)
@@ -205,7 +208,7 @@ export function ItemListView({
                           source && typeof source.soldPrice === 'number' && Number.isFinite(source.soldPrice)
                             ? source.soldPrice
                             : 0;
-                        const isLatestInChain = idx === 0;
+                        const isLatestInChain = item.id === group.head.id;
 
                         return (
                           <tr
@@ -335,7 +338,7 @@ export function ItemListView({
 
                 {/* Mobile Touch-First Card Rows (Zero Horizontal Scroll, >=44px Tap Targets) */}
                 <div className="md:hidden border-t border-slate-200 dark:border-slate-800 divide-y divide-slate-100 dark:divide-slate-800/80">
-                  {group.items.map((item, idx) => {
+                  {group.items.map((item) => {
                     const calc = calculateItemCost(item, itemsById, todayStr);
                     const source = item.replacementOfId
                       ? itemsById.get(item.replacementOfId)
@@ -344,7 +347,7 @@ export function ItemListView({
                       source && typeof source.soldPrice === 'number' && Number.isFinite(source.soldPrice)
                         ? source.soldPrice
                         : 0;
-                    const isLatestInChain = idx === 0;
+                    const isLatestInChain = item.id === group.head.id;
 
                     return (
                       <article key={item.id} className="px-4 py-3.5">

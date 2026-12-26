@@ -1,14 +1,30 @@
 export const DAY_MS = 24 * 60 * 60 * 1000;
 
 export function parseDateAtMidnight(dateString: string | null | undefined): Date | null {
-  if (!dateString || !/^\d{4}-\d{2}-\d{2}$/.test(dateString)) {
+  if (!dateString) {
     return null;
   }
-  const date = new Date(`${dateString}T00:00:00`);
-  if (Number.isNaN(date.getTime())) {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateString);
+  if (!match) {
+    return null;
+  }
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const date = new Date(year, month - 1, day);
+  if (
+    Number.isNaN(date.getTime()) ||
+    date.getFullYear() !== year ||
+    date.getMonth() !== month - 1 ||
+    date.getDate() !== day
+  ) {
     return null;
   }
   return date;
+}
+
+export function toUtcDayMs(date: Date): number {
+  return Date.UTC(date.getFullYear(), date.getMonth(), date.getDate());
 }
 
 export function formatDate(date: Date): string {
@@ -23,7 +39,8 @@ export function todayString(): string {
 }
 
 /**
- * Computes inclusive usage days between two YYYY-MM-DD dates.
+ * Computes usage days between two YYYY-MM-DD dates using UTC calendar days
+ * to avoid DST off-by-one drift.
  * Returns null if dates are invalid or end is before start.
  * Minimum returned value is 1 day to avoid division by zero.
  */
@@ -33,7 +50,7 @@ export function daysBetween(startDateString: string, endDateString: string): num
   if (!start || !end) {
     return null;
   }
-  const days = Math.floor((end.getTime() - start.getTime()) / DAY_MS);
+  const days = Math.round((toUtcDayMs(end) - toUtcDayMs(start)) / DAY_MS);
   if (days < 0) {
     return null;
   }
@@ -41,7 +58,7 @@ export function daysBetween(startDateString: string, endDateString: string): num
 }
 
 export function diffDays(startDate: Date, endDate: Date): number {
-  const diff = Math.floor((endDate.getTime() - startDate.getTime()) / DAY_MS);
+  const diff = Math.round((toUtcDayMs(endDate) - toUtcDayMs(startDate)) / DAY_MS);
   return Math.max(0, diff);
 }
 

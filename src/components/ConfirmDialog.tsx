@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 
 interface ConfirmDialogProps {
   isOpen: boolean;
@@ -19,13 +19,28 @@ export function ConfirmDialog({
   onConfirm,
   onCancel,
 }: ConfirmDialogProps) {
+  const cancelBtnRef = useRef<HTMLButtonElement | null>(null);
+
   useEffect(() => {
     if (!isOpen) return;
+    const prevOverflow = document.body.style.overflow;
+    const prevFocus = document.activeElement as HTMLElement | null;
+    document.body.style.overflow = 'hidden';
+
+    const timer = window.setTimeout(() => {
+      cancelBtnRef.current?.focus();
+    }, 30);
+
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') onCancel();
     };
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    return () => {
+      window.clearTimeout(timer);
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', onKeyDown);
+      prevFocus?.focus?.();
+    };
   }, [isOpen, onCancel]);
 
   if (!isOpen) return null;
@@ -57,19 +72,20 @@ export function ConfirmDialog({
         </p>
         <div className="mt-5 flex items-center gap-2.5">
           <button
+            ref={cancelBtnRef}
             type="button"
             onClick={onCancel}
-            className="flex-1 min-h-[44px] px-4 text-sm font-medium text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200/80 dark:hover:bg-slate-700 rounded-xl transition-colors cursor-pointer"
+            className="flex-1 min-h-[44px] px-4 text-sm font-medium text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200/80 dark:hover:bg-slate-700 rounded-xl transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600"
           >
             取消
           </button>
           <button
             type="button"
             onClick={onConfirm}
-            className={`flex-1 min-h-[44px] px-4 text-sm font-semibold text-white rounded-xl transition-colors cursor-pointer ${
+            className={`flex-1 min-h-[44px] px-4 text-sm font-semibold text-white rounded-xl transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 ${
               tone === 'danger'
-                ? 'bg-rose-600 hover:bg-rose-700'
-                : 'bg-teal-700 hover:bg-teal-800 dark:bg-teal-600 dark:hover:bg-teal-500'
+                ? 'bg-rose-600 hover:bg-rose-700 focus-visible:ring-rose-500'
+                : 'bg-teal-700 hover:bg-teal-800 dark:bg-teal-600 dark:hover:bg-teal-500 focus-visible:ring-teal-600'
             }`}
           >
             {confirmLabel}

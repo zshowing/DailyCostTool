@@ -24,6 +24,7 @@ import {
   calculateItemCost,
   formatCompactCurrency,
   formatCurrency,
+  getItemEndDate,
 } from '../utils/cost';
 import {
   buildYearTicks,
@@ -73,6 +74,10 @@ interface ComputedLane {
   color: string;
   axisY: number;
   dailyCost: number | null;
+  spanStartDate: string | null;
+  spanEndDate: string | null;
+  spanStartX: number | null;
+  spanEndX: number | null;
   nodes: Array<{
     item: Item;
     x: number;
@@ -215,6 +220,26 @@ export const TimelineView = forwardRef<TimelineViewHandle, TimelineViewProps>(
         const groupCalc = calculateGroupCost(group.items, todayStr);
         const chain = [...group.items].reverse();
 
+        let spanStartDate: string | null = null;
+        let spanEndDate: string | null = null;
+        for (const item of group.items) {
+          if (item.purchaseDate && (!spanStartDate || item.purchaseDate < spanStartDate)) {
+            spanStartDate = item.purchaseDate;
+          }
+          const endStr = getItemEndDate(item, todayStr);
+          if (endStr && (!spanEndDate || endStr > spanEndDate)) {
+            spanEndDate = endStr;
+          }
+        }
+        const spanStartParsed = parseDateAtMidnight(spanStartDate);
+        const spanEndParsed = parseDateAtMidnight(spanEndDate);
+        const spanStartX = spanStartParsed
+          ? leftPadding + (diffDays(minDate, spanStartParsed) / totalDays) * axisWidth
+          : null;
+        const spanEndX = spanEndParsed
+          ? leftPadding + (diffDays(minDate, spanEndParsed) / totalDays) * axisWidth
+          : null;
+
         const nodes: ComputedLane['nodes'] = [];
         let lastX = -Infinity;
         let staggerStep = 0;
@@ -303,6 +328,10 @@ export const TimelineView = forwardRef<TimelineViewHandle, TimelineViewProps>(
           color,
           axisY,
           dailyCost: groupCalc.ok ? groupCalc.dailyCost : null,
+          spanStartDate,
+          spanEndDate,
+          spanStartX,
+          spanEndX,
           nodes,
           upgradePath,
           costPath,
@@ -345,22 +374,18 @@ export const TimelineView = forwardRef<TimelineViewHandle, TimelineViewProps>(
               group: lane.group,
               color: lane.color,
               dailyCost: lane.dailyCost,
+              spanStartDate: lane.spanStartDate,
+              spanEndDate: lane.spanEndDate,
               nodes: lane.nodes.map((n) => ({
                 name: n.item.name,
-                x: n.x,
-                y: n.y,
                 purchaseDate: n.item.purchaseDate,
-                status: n.item.status,
               })),
-              upgradePath: lane.upgradePath,
             })),
             minDate: timelineData.minDate,
             maxDate: timelineData.maxDate,
             minDateStr: timelineData.minDateStr,
             maxDateStr: timelineData.maxDateStr,
             totalDays: timelineData.totalDays,
-            leftPadding: timelineData.leftPadding,
-            rightPadding: timelineData.rightPadding,
             axisWidth: timelineData.axisWidth,
             laneGap: timelineData.laneGap,
             isDark,
@@ -402,18 +427,14 @@ export const TimelineView = forwardRef<TimelineViewHandle, TimelineViewProps>(
 
     const handlePointerMove = useCallback(
       (event: React.PointerEvent<HTMLDivElement>) => {
-        // Ignore touch moves so native horizontal pan scrolling works smoothly
-        if (event.pointerType !== 'mouse' || !timelineData || !scrollRef.current) {
+        // Ignore touch moves (preserve native pan scroll) and ignore hover updates when pinned
+        if (event.pointerType !== 'mouse' || pinnedGroupId || !timelineData || !scrollRef.current) {
           return;
         }
         const rect = scrollRef.current.getBoundingClientRect();
         const x = event.clientX - rect.left + scrollRef.current.scrollLeft;
         const y = event.clientY - rect.top + scrollRef.current.scrollTop;
         setHoverX(x);
-
-        if (pinnedGroupId) {
-          return;
-        }
 
         const matched = timelineData.lanes.find((lane) => {
           const delta = getLaneDelta(lane.index);
@@ -547,56 +568,66 @@ export const TimelineView = forwardRef<TimelineViewHandle, TimelineViewProps>(
           </div>
         </div>
 
-        {/* Touch & Desktop Active Curve Scrubber Bar */}
-        {activeLane && (
-          <div className="px-4 sm:px-5 py-3 bg-slate-50/90 dark:bg-slate-900/60 border-b border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div className="flex items-center gap-3 min-w-0">
-              <span
-                className="w-2.5 h-2.5 rounded-full shrink-0"
-                style={{ backgroundColor: activeLane.color }}
-              />
-              <div className="min-w-0">
-                <div className="text-xs sm:text-sm font-semibold text-slate-900 dark:text-slate-100 flex items-center gap-2 flex-wrap">
-                  <span>{activeLane.group.title} · 历史日均成本曲线</span>
-                  {activeScrubPoint && (
-                    <span className="font-mono-num text-teal-700 dark:text-teal-400">
+        {/* Stable-height Curve Status & Scrubber Bar (prevents vertical layout shift on desktop hover) */}
+        <div className="min-h-[54px] px-4 sm:px-5 py-2.5 bg-slate-50/90 dark:bg-slate-900/60 border-b border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+          {activeLane ? (
+            <>
+              <div className="flex items-center gap-3 min-w-0">
+                <span
+                  className="w-2.5 h-2.5 rounded-full shrink-0"
+                  style={{ backgroundColor: activeLane.color }}
+                />
+                <div className="min-w-0 flex flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
+                  <span className="text-xs sm:text-sm font-semibold text-slate-900 dark:text-slate-100">
+                    {activeLane.group.title}
+                  </span>
+                  {activeScrubPoint ? (
+                    <span className="text-xs sm:text-sm font-semibold font-mono-num text-teal-700 dark:text-teal-400">
                       {activeScrubPoint.dateStr}：{formatCurrency(activeScrubPoint.cost)} / 天
                     </span>
+                  ) : (
+                    <span className="text-xs font-mono-num text-slate-500 dark:text-slate-400">
+                      历史日均成本曲线
+                    </span>
                   )}
-                </div>
-                <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono-num">
-                  当前 {activeLane.dailyCost !== null ? `${formatCurrency(activeLane.dailyCost)}/天` : '—'} · 共 {activeLane.group.items.length} 代设备
+                  <span className="text-[11px] text-slate-500 dark:text-slate-400 font-mono-num">
+                    当前 {activeLane.dailyCost !== null ? `${formatCurrency(activeLane.dailyCost)}/天` : '—'} · {activeLane.group.items.length} 代
+                  </span>
                 </div>
               </div>
-            </div>
 
-            {pinnedGroupId && activeLane.seriesPoints.length >= 2 && (
-              <div className="flex items-center gap-3 sm:min-w-[260px]">
-                <label className="sr-only" htmlFor="timeline-scrubber">
-                  拖动查看历史日均成本
-                </label>
-                <input
-                  id="timeline-scrubber"
-                  type="range"
-                  min={0}
-                  max={100}
-                  step={0.5}
-                  value={scrubPercent}
-                  onChange={(event) => setScrubPercent(Number(event.target.value))}
-                  className="flex-1 accent-teal-700 dark:accent-teal-400 h-2 cursor-pointer"
-                />
-                <button
-                  type="button"
-                  onClick={() => setPinnedGroupId(null)}
-                  className="min-h-[36px] px-2.5 inline-flex items-center gap-1 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800 rounded-md whitespace-nowrap cursor-pointer"
-                >
-                  <RotateCcw className="w-3.5 h-3.5" />
-                  取消锁定
-                </button>
-              </div>
-            )}
-          </div>
-        )}
+              {pinnedGroupId && activeLane.seriesPoints.length >= 2 && (
+                <div className="flex items-center gap-3 sm:min-w-[260px]">
+                  <label className="sr-only" htmlFor="timeline-scrubber">
+                    拖动查看历史日均成本
+                  </label>
+                  <input
+                    id="timeline-scrubber"
+                    type="range"
+                    min={0}
+                    max={100}
+                    step={0.5}
+                    value={scrubPercent}
+                    onChange={(event) => setScrubPercent(Number(event.target.value))}
+                    className="flex-1 accent-teal-700 dark:accent-teal-400 h-2 cursor-pointer"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setPinnedGroupId(null)}
+                    className="min-h-[32px] px-2.5 inline-flex items-center gap-1 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800 rounded-md whitespace-nowrap cursor-pointer"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    取消锁定
+                  </button>
+                </div>
+              )}
+            </>
+          ) : (
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              悬停轨道或点击上方系列标签可查看历史日均成本曲线，点击时间点查看物品详情
+            </p>
+          )}
+        </div>
 
         {/* Horizontally Scrollable Canvas (Touch-pan friendly) */}
         <div
@@ -677,6 +708,20 @@ export const TimelineView = forwardRef<TimelineViewHandle, TimelineViewProps>(
                       strokeWidth={isActive ? 2 : 1.5}
                       opacity={isDimmed ? 0.35 : 1}
                     />
+
+                    {/* Subtle lane ownership span highlight (especially helpful for single-item lanes) */}
+                    {lane.spanStartX !== null && lane.spanEndX !== null && (
+                      <line
+                        x1={lane.spanStartX}
+                        y1={lane.axisY}
+                        x2={Math.max(lane.spanStartX + 2, lane.spanEndX)}
+                        y2={lane.axisY}
+                        stroke={lane.color}
+                        strokeWidth={4}
+                        strokeLinecap="round"
+                        opacity={isDimmed ? 0.08 : isActive ? 0.3 : 0.22}
+                      />
+                    )}
 
                     {/* Default Upgrade Arc Path */}
                     {lane.upgradePath && (
@@ -830,19 +875,29 @@ export const TimelineView = forwardRef<TimelineViewHandle, TimelineViewProps>(
               );
             })}
 
-            {/* Floating Hover Tooltip (Desktop) */}
-            {activeLane && activeScrubPoint && !pinnedGroupId && (
-              <div
-                className="absolute z-10 pointer-events-none px-2.5 py-1.5 rounded-lg bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 text-xs font-mono-num shadow-md whitespace-nowrap -translate-x-1/2 -translate-y-full"
-                style={{
-                  left: `${activeScrubPoint.x}px`,
-                  top: `${activeScrubPoint.y + getLaneDelta(activeLane.index) - 10}px`,
-                }}
-              >
-                <span className="opacity-75 mr-1.5">{activeScrubPoint.dateStr}</span>
-                <span className="font-semibold">{formatCurrency(activeScrubPoint.cost)} / 天</span>
-              </div>
-            )}
+            {/* Floating Hover Tooltip (Desktop, edge-clamped to avoid top/side clipping) */}
+            {activeLane && activeScrubPoint && !pinnedGroupId && (() => {
+              const markerY = activeScrubPoint.y + getLaneDelta(activeLane.index);
+              const flipBelow = markerY < 48;
+              const clampedX = Math.min(
+                Math.max(activeScrubPoint.x, 96),
+                timelineData.canvasWidth - 96,
+              );
+              return (
+                <div
+                  className={`absolute z-10 pointer-events-none px-2.5 py-1.5 rounded-lg bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 text-xs font-mono-num shadow-md whitespace-nowrap -translate-x-1/2 ${
+                    flipBelow ? '' : '-translate-y-full'
+                  }`}
+                  style={{
+                    left: `${clampedX}px`,
+                    top: `${flipBelow ? markerY + 12 : markerY - 10}px`,
+                  }}
+                >
+                  <span className="opacity-75 mr-1.5">{activeScrubPoint.dateStr}</span>
+                  <span className="font-semibold">{formatCurrency(activeScrubPoint.cost)} / 天</span>
+                </div>
+              );
+            })()}
           </div>
         </div>
 

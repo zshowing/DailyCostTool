@@ -8,7 +8,7 @@ import {
   validateItemDraft,
   wouldCreateCycle,
 } from '../utils/cost';
-import { formatDuration, todayString } from '../utils/date';
+import { daysBetween, formatDuration, parseDateAtMidnight, todayString } from '../utils/date';
 
 export interface PredecessorUpdate {
   id: string;
@@ -23,6 +23,7 @@ interface ItemFormModalProps {
   initialReplacementOfId: string;
   items: Item[];
   itemsById: Map<string, Item>;
+  todayStr: string;
   onClose: () => void;
   onSave: (draft: ItemDraft, editingId: string | null, predecessorUpdate?: PredecessorUpdate) => void;
 }
@@ -33,14 +34,14 @@ export function ItemFormModal({
   initialReplacementOfId,
   items,
   itemsById,
+  todayStr,
   onClose,
   onSave,
 }: ItemFormModalProps) {
   const nameInputRef = useRef<HTMLInputElement | null>(null);
-  const todayStr = todayString();
 
   const [name, setName] = useState('');
-  const [purchaseDate, setPurchaseDate] = useState(todayStr);
+  const [purchaseDate, setPurchaseDate] = useState(() => todayString());
   const [purchasePrice, setPurchasePrice] = useState('');
   const [status, setStatus] = useState<ItemStatus>('active');
   const [replacementOfId, setReplacementOfId] = useState('');
@@ -49,15 +50,19 @@ export function ItemFormModal({
   const [retiredDate, setRetiredDate] = useState('');
   const [error, setError] = useState('');
 
-  // Optional convenience update when replacing an currently-active old item
+  // Optional convenience update when replacing a currently-active old item
   const [predecessorAction, setPredecessorAction] = useState<'none' | 'sold' | 'retired'>('none');
+  const [predecessorDate, setPredecessorDate] = useState('');
+  const [predecessorDateTouched, setPredecessorDateTouched] = useState(false);
   const [predecessorSoldPrice, setPredecessorSoldPrice] = useState('');
 
   useEffect(() => {
     if (!isOpen) return;
+    const initialDate = todayString();
     setError('');
     setPredecessorAction('none');
     setPredecessorSoldPrice('');
+    setPredecessorDateTouched(false);
 
     if (editingItem) {
       setName(editingItem.name);
@@ -68,22 +73,24 @@ export function ItemFormModal({
       setSoldDate(editingItem.soldDate || '');
       setSoldPrice(editingItem.soldPrice !== null ? String(editingItem.soldPrice) : '');
       setRetiredDate(editingItem.retiredDate || '');
+      setPredecessorDate(editingItem.purchaseDate);
     } else {
       setName('');
-      setPurchaseDate(todayStr);
+      setPurchaseDate(initialDate);
       setPurchasePrice('');
       setStatus('active');
       setReplacementOfId(initialReplacementOfId || '');
       setSoldDate('');
       setSoldPrice('');
       setRetiredDate('');
+      setPredecessorDate(initialDate);
     }
 
     const timer = window.setTimeout(() => {
       nameInputRef.current?.focus();
     }, 60);
     return () => window.clearTimeout(timer);
-  }, [isOpen, editingItem, initialReplacementOfId, todayStr]);
+  }, [isOpen, editingItem, initialReplacementOfId]);
 
   // Prevent background body scroll when open
   useEffect(() => {
@@ -139,13 +146,14 @@ export function ItemFormModal({
     next.set(selectedPredecessor.id, {
       ...selectedPredecessor,
       status: 'sold',
-      soldDate: purchaseDate || todayStr,
+      soldDate: predecessorDate || purchaseDate || todayStr,
       soldPrice: parsedPredSold,
     });
     return next;
   }, [
     canQuickUpdatePredecessor,
     predecessorAction,
+    predecessorDate,
     predecessorSoldPrice,
     selectedPredecessor,
     itemsById,
@@ -205,7 +213,7 @@ export function ItemFormModal({
       retiredDate: status === 'retired' ? retiredDate : '',
     };
 
-    const validation = validateItemDraft(draft, editingItem?.id ?? null, itemsById);
+    const validation = validateItemDraft(draft, editingItem?.id ?? null, itemsById, todayStr);
     if (!validation.ok) {
       setError(validation.message);
       return;
@@ -213,6 +221,19 @@ export function ItemFormModal({
 
     let predecessorUpdate: PredecessorUpdate | undefined;
     if (canQuickUpdatePredecessor && selectedPredecessor && predecessorAction !== 'none') {
+      const effectivePredDate = predecessorDate || purchaseDate;
+      const actionLabel = predecessorAction === 'sold' ? '卖出' : '退役';
+      if (!effectivePredDate || !parseDateAtMidnight(effectivePredDate)) {
+        setError(`请填写旧物「${selectedPredecessor.name}」的有效${actionLabel}日期。`);
+        return;
+      }
+      if (daysBetween(selectedPredecessor.purchaseDate, effectivePredDate) == null) {
+        setError(
+          `旧物「${selectedPredecessor.name}」的${actionLabel}日期不能早于其买入日期（${selectedPredecessor.purchaseDate}）。`,
+        );
+        return;
+      }
+
       if (predecessorAction === 'sold') {
         const predSold = Number.parseFloat(predecessorSoldPrice);
         if (!Number.isFinite(predSold) || predSold < 0) {
@@ -222,14 +243,14 @@ export function ItemFormModal({
         predecessorUpdate = {
           id: selectedPredecessor.id,
           status: 'sold',
-          date: purchaseDate,
+          date: effectivePredDate,
           soldPrice: predSold,
         };
       } else {
         predecessorUpdate = {
           id: selectedPredecessor.id,
           status: 'retired',
-          date: purchaseDate,
+          date: effectivePredDate,
           soldPrice: null,
         };
       }
@@ -340,7 +361,13 @@ export function ItemFormModal({
                 <input
                   type="date"
                   value={purchaseDate}
-                  onChange={(event) => setPurchaseDate(event.target.value)}
+                  onChange={(event) => {
+                    const nextDate = event.target.value;
+                    setPurchaseDate(nextDate);
+                    if (!predecessorDateTouched) {
+                      setPredecessorDate(nextDate);
+                    }
+                  }}
                   required
                   className="w-full min-h-[44px] px-3.5 text-sm font-mono-num bg-white dark:bg-[#0D1117] border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100 focus:outline-none focus:border-teal-600 focus:ring-2 focus:ring-teal-600/20"
                 />
@@ -379,7 +406,11 @@ export function ItemFormModal({
               >
                 <option value="">不接替（独立物品）</option>
                 {replacementCandidates.map(({ item, alreadyReplaced }) => (
-                  <option key={item.id} value={item.id}>
+                  <option
+                    key={item.id}
+                    value={item.id}
+                    disabled={alreadyReplaced && item.id !== editingItem?.replacementOfId}
+                  >
                     {item.name}（{item.purchaseDate}
                     {item.status === 'sold' && item.soldPrice !== null
                       ? ` · 卖出 ${formatCompactCurrency(item.soldPrice)}`
@@ -425,22 +456,41 @@ export function ItemFormModal({
                     </button>
                   ))}
                 </div>
-                {predecessorAction === 'sold' && (
-                  <label className="block space-y-1">
-                    <span className="text-xs text-slate-600 dark:text-slate-400">
-                      旧物卖出价格（元，卖出日期默认同步为新物买入日）
-                    </span>
-                    <input
-                      type="number"
-                      inputMode="decimal"
-                      min="0"
-                      step="0.01"
-                      value={predecessorSoldPrice}
-                      onChange={(event) => setPredecessorSoldPrice(event.target.value)}
-                      placeholder="输入旧物回血金额"
-                      className="w-full min-h-[42px] px-3 text-sm font-mono-num bg-white dark:bg-[#0D1117] border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100 focus:outline-none focus:border-teal-600 focus:ring-2 focus:ring-teal-600/20"
-                    />
-                  </label>
+                {predecessorAction !== 'none' && (
+                  <div className={`grid grid-cols-1 ${predecessorAction === 'sold' ? 'sm:grid-cols-2' : ''} gap-3`}>
+                    <label className="block space-y-1">
+                      <span className="text-xs text-slate-600 dark:text-slate-400">
+                        旧物{predecessorAction === 'sold' ? '卖出' : '退役'}日期（不早于 {selectedPredecessor.purchaseDate}）
+                      </span>
+                      <input
+                        type="date"
+                        min={selectedPredecessor.purchaseDate}
+                        value={predecessorDate}
+                        onChange={(event) => {
+                          setPredecessorDate(event.target.value);
+                          setPredecessorDateTouched(true);
+                        }}
+                        className="w-full min-h-[42px] px-3 text-sm font-mono-num bg-white dark:bg-[#0D1117] border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100 focus:outline-none focus:border-teal-600 focus:ring-2 focus:ring-teal-600/20"
+                      />
+                    </label>
+                    {predecessorAction === 'sold' && (
+                      <label className="block space-y-1">
+                        <span className="text-xs text-slate-600 dark:text-slate-400">
+                          旧物卖出价格（元）
+                        </span>
+                        <input
+                          type="number"
+                          inputMode="decimal"
+                          min="0"
+                          step="0.01"
+                          value={predecessorSoldPrice}
+                          onChange={(event) => setPredecessorSoldPrice(event.target.value)}
+                          placeholder="输入旧物回血金额"
+                          className="w-full min-h-[42px] px-3 text-sm font-mono-num bg-white dark:bg-[#0D1117] border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100 focus:outline-none focus:border-teal-600 focus:ring-2 focus:ring-teal-600/20"
+                        />
+                      </label>
+                    )}
+                  </div>
                 )}
               </div>
             )}

@@ -1,5 +1,5 @@
 import type { Item, ItemStatus, ViewMode } from '../types/item';
-import { todayString } from './date';
+import { parseDateAtMidnight, todayString } from './date';
 
 export const STORAGE_KEY = 'daily-cost-tool:v1';
 export const GROUP_STATE_KEY = 'daily-cost-tool:groups:v1';
@@ -17,16 +17,74 @@ export function createId(): string {
 
 const VALID_STATUSES: Set<string> = new Set(['active', 'sold', 'retired']);
 
+function resolveReplacementLinks(
+  items: Item[],
+  existingItems: Item[] = [],
+): Item[] {
+  const existingById = new Map(existingItems.map((item) => [item.id, item]));
+  const allIds = new Set<string>([
+    ...existingById.keys(),
+    ...items.map((item) => item.id),
+  ]);
+
+  // Existing links take priority when merging so local chains are never broken.
+  const acceptedLinks = new Map<string, string>();
+  const claimedTargets = new Set<string>();
+  for (const item of existingItems) {
+    if (item.replacementOfId && item.replacementOfId !== item.id && allIds.has(item.replacementOfId)) {
+      acceptedLinks.set(item.id, item.replacementOfId);
+      claimedTargets.add(item.replacementOfId);
+    }
+  }
+
+  const createsCycle = (fromId: string, toId: string): boolean => {
+    const visited = new Set<string>([fromId]);
+    let current: string | undefined = toId;
+    while (current) {
+      if (visited.has(current)) return true;
+      visited.add(current);
+      current = acceptedLinks.get(current);
+    }
+    return false;
+  };
+
+  return items.map((item) => {
+    if (existingById.has(item.id)) {
+      return item;
+    }
+    const target = item.replacementOfId;
+    if (
+      !target ||
+      target === item.id ||
+      !allIds.has(target) ||
+      claimedTargets.has(target) ||
+      createsCycle(item.id, target)
+    ) {
+      return { ...item, replacementOfId: '' };
+    }
+    acceptedLinks.set(item.id, target);
+    claimedTargets.add(target);
+    return item;
+  });
+}
+
 /**
  * Normalizes and validates raw JSON items from localStorage or user-imported files.
  */
-export function sanitizeItems(rawList: unknown[]): Item[] {
+export function sanitizeItemsWithReport(
+  rawList: unknown[],
+  existingItems: Item[] = [],
+): { items: Item[]; skippedCount: number } {
   const nowIso = new Date().toISOString();
   const validItems: Item[] = [];
   const seenIds = new Set<string>();
+  let skippedCount = 0;
 
   for (const entry of rawList) {
-    if (!entry || typeof entry !== 'object') continue;
+    if (!entry || typeof entry !== 'object') {
+      skippedCount += 1;
+      continue;
+    }
     const record = entry as Record<string, unknown>;
     const name = typeof record.name === 'string' ? record.name.trim() : '';
     const purchaseDate = typeof record.purchaseDate === 'string' ? record.purchaseDate.trim() : '';
@@ -37,7 +95,14 @@ export function sanitizeItems(rawList: unknown[]): Item[] {
           ? Number.parseFloat(record.purchasePrice)
           : Number.NaN;
 
-    if (!name || !purchaseDate || !Number.isFinite(purchasePrice) || purchasePrice < 0) {
+    if (
+      !name ||
+      !purchaseDate ||
+      !parseDateAtMidnight(purchaseDate) ||
+      !Number.isFinite(purchasePrice) ||
+      purchasePrice < 0
+    ) {
+      skippedCount += 1;
       continue;
     }
 
@@ -51,6 +116,15 @@ export function sanitizeItems(rawList: unknown[]): Item[] {
       typeof record.status === 'string' && VALID_STATUSES.has(record.status)
         ? (record.status as ItemStatus)
         : 'active';
+
+    const rawSoldDate =
+      status === 'sold' && typeof record.soldDate === 'string' ? record.soldDate.trim() : '';
+    const soldDate = rawSoldDate && parseDateAtMidnight(rawSoldDate) ? rawSoldDate : '';
+
+    const rawRetiredDate =
+      status === 'retired' && typeof record.retiredDate === 'string' ? record.retiredDate.trim() : '';
+    const retiredDate =
+      rawRetiredDate && parseDateAtMidnight(rawRetiredDate) ? rawRetiredDate : '';
 
     const rawSoldPrice =
       record.soldPrice === null || record.soldPrice === undefined || record.soldPrice === ''
@@ -67,26 +141,25 @@ export function sanitizeItems(rawList: unknown[]): Item[] {
       status,
       replacementOfId:
         typeof record.replacementOfId === 'string' ? record.replacementOfId.trim() : '',
-      soldDate: status === 'sold' && typeof record.soldDate === 'string' ? record.soldDate.trim() : '',
+      soldDate,
       soldPrice:
         status === 'sold' && rawSoldPrice !== null && Number.isFinite(rawSoldPrice) && rawSoldPrice >= 0
           ? rawSoldPrice
           : null,
-      retiredDate:
-        status === 'retired' && typeof record.retiredDate === 'string' ? record.retiredDate.trim() : '',
+      retiredDate,
       createdAt: typeof record.createdAt === 'string' ? record.createdAt : nowIso,
       updatedAt: typeof record.updatedAt === 'string' ? record.updatedAt : nowIso,
     });
   }
 
-  // Clean dangling replacementOfId references
-  return validItems.map((item) => ({
-    ...item,
-    replacementOfId:
-      item.replacementOfId && item.replacementOfId !== item.id && seenIds.has(item.replacementOfId)
-        ? item.replacementOfId
-        : '',
-  }));
+  return {
+    items: resolveReplacementLinks(validItems, existingItems),
+    skippedCount,
+  };
+}
+
+export function sanitizeItems(rawList: unknown[]): Item[] {
+  return sanitizeItemsWithReport(rawList).items;
 }
 
 export function loadStoredItems(): { items: Item[]; hasStoredKey: boolean } {
@@ -202,7 +275,10 @@ export function exportItemsToJson(items: Item[]): void {
   triggerBlobDownload(blob, `daily-cost-backup-${todayString()}.json`);
 }
 
-export function parseImportedJson(text: string): { ok: true; items: Item[] } | { ok: false; message: string } {
+export function parseImportedJson(
+  text: string,
+  existingItems: Item[] = [],
+): { ok: true; items: Item[]; skippedCount: number } | { ok: false; message: string } {
   let data: unknown;
   try {
     data = JSON.parse(text);
@@ -216,10 +292,10 @@ export function parseImportedJson(text: string): { ok: true; items: Item[] } | {
       ? (data as { items: unknown[] }).items
       : [];
 
-  const sanitized = sanitizeItems(rawList);
+  const { items: sanitized, skippedCount } = sanitizeItemsWithReport(rawList, existingItems);
   if (!sanitized.length) {
     return { ok: false, message: '文件中未找到有效的物品记录。' };
   }
 
-  return { ok: true, items: sanitized };
+  return { ok: true, items: sanitized, skippedCount };
 }

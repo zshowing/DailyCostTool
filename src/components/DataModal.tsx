@@ -5,17 +5,17 @@ import { parseImportedJson } from '../utils/storage';
 
 interface DataModalProps {
   isOpen: boolean;
-  itemCount: number;
+  existingItems: Item[];
   onClose: () => void;
   onExportJson: () => void;
-  onImportItems: (imported: Item[], mode: 'replace' | 'merge') => void;
+  onImportItems: (imported: Item[], mode: 'replace' | 'merge', skippedCount: number) => void;
   onLoadSample: () => void;
   onRequestClearAll: () => void;
 }
 
 export function DataModal({
   isOpen,
-  itemCount,
+  existingItems,
   onClose,
   onExportJson,
   onImportItems,
@@ -25,15 +25,21 @@ export function DataModal({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [importMode, setImportMode] = useState<'replace' | 'merge'>('replace');
   const [error, setError] = useState('');
+  const itemCount = existingItems.length;
 
   useEffect(() => {
     if (!isOpen) return;
     setError('');
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') onClose();
     };
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', onKeyDown);
+    };
   }, [isOpen, onClose]);
 
   if (!isOpen) return null;
@@ -46,12 +52,12 @@ export function DataModal({
 
     try {
       const text = await file.text();
-      const result = parseImportedJson(text);
+      const result = parseImportedJson(text, importMode === 'merge' ? existingItems : []);
       if (!result.ok) {
         setError(result.message);
         return;
       }
-      onImportItems(result.items, importMode);
+      onImportItems(result.items, importMode, result.skippedCount);
       onClose();
     } catch {
       setError('读取文件失败，请重试。');

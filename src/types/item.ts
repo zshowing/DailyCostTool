@@ -32,6 +32,10 @@ export interface ItemGroup {
   title: string;
 }
 
+export interface DisplayItemGroup extends ItemGroup {
+  fullItems: Item[];
+}
+
 export type CostCalculation =
   | {
       ok: true;

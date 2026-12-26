@@ -10,9 +10,9 @@ import { TimelineView, type TimelineViewHandle } from './components/TimelineView
 import { ToastContainer } from './components/ToastContainer';
 import { Toolbar } from './components/Toolbar';
 import type {
+  DisplayItemGroup,
   Item,
   ItemDraft,
-  ItemGroup,
   SortOption,
   StatusFilter,
   ToastMessage,
@@ -87,23 +87,75 @@ export function App() {
   // Export & notifications
   const [isExportingTimeline, setIsExportingTimeline] = useState(false);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
+  const [todayStr, setTodayStr] = useState<string>(() => todayString());
 
   const timelineRef = useRef<TimelineViewHandle | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const toastTimersRef = useRef<Map<string, number>>(new Map());
 
-  const todayStr = todayString();
+  // Keep todayStr fresh across midnight or tab sleep/resume
+  useEffect(() => {
+    let midnightTimer: number | undefined;
+    const syncToday = () => {
+      const current = todayString();
+      setTodayStr((prev) => (prev === current ? prev : current));
+    };
+    const scheduleNextMidnight = () => {
+      const now = new Date();
+      const nextMidnight = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 0, 0, 1);
+      const delay = Math.max(1000, nextMidnight.getTime() - now.getTime());
+      midnightTimer = window.setTimeout(() => {
+        syncToday();
+        scheduleNextMidnight();
+      }, delay);
+    };
+    scheduleNextMidnight();
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        syncToday();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      if (midnightTimer !== undefined) window.clearTimeout(midnightTimer);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, []);
 
-  const pushToast = useCallback((toast: Omit<ToastMessage, 'id'>) => {
-    const id = createId();
-    setToasts((prev) => [...prev.slice(-2), { ...toast, id }]);
-    window.setTimeout(() => {
-      setToasts((prev) => prev.filter((entry) => entry.id !== id));
-    }, 5200);
+  // Clear all pending toast timers on unmount
+  useEffect(() => {
+    const timers = toastTimersRef.current;
+    return () => {
+      timers.forEach((timerId) => window.clearTimeout(timerId));
+      timers.clear();
+    };
   }, []);
 
   const dismissToast = useCallback((id: string) => {
+    const timerId = toastTimersRef.current.get(id);
+    if (timerId !== undefined) {
+      window.clearTimeout(timerId);
+      toastTimersRef.current.delete(id);
+    }
     setToasts((prev) => prev.filter((entry) => entry.id !== id));
   }, []);
+
+  const pushToast = useCallback(
+    (toast: Omit<ToastMessage, 'id'>) => {
+      const id = createId();
+      setToasts((prev) => {
+        // Drop stale undo actions from earlier toasts when a new mutation occurs
+        const pruned = toast.action ? prev.filter((entry) => !entry.action) : prev;
+        return [...pruned.slice(-2), { ...toast, id }];
+      });
+      const timerId = window.setTimeout(() => {
+        toastTimersRef.current.delete(id);
+        setToasts((prev) => prev.filter((entry) => entry.id !== id));
+      }, 5200);
+      toastTimersRef.current.set(id, timerId);
+    },
+    [],
+  );
 
   // Load default template once on genuine first visit
   useEffect(() => {
@@ -147,6 +199,12 @@ export function App() {
   const updateItems = useCallback((nextItems: Item[]) => {
     setItems(nextItems);
     saveStoredItems(nextItems);
+    // Invalidate any stale undo actions from earlier mutations
+    setToasts((prev) =>
+      prev.some((entry) => entry.action)
+        ? prev.map((entry) => (entry.action ? { ...entry, action: undefined } : entry))
+        : prev,
+    );
   }, []);
 
   const handleChangeView = useCallback((view: ViewMode) => {
@@ -175,12 +233,12 @@ export function App() {
     [items, allGroups, itemsById, todayStr],
   );
 
-  // Filtered and sorted groups for List View
-  const filteredGroups = useMemo<ItemGroup[]>(() => {
+  // Filtered and sorted groups for List View (preserves fullItems for accurate chain totals & head detection)
+  const filteredGroups = useMemo<DisplayItemGroup[]>(() => {
     const query = searchQuery.trim().toLowerCase();
 
     const filtered = allGroups
-      .map((group) => {
+      .map((group): DisplayItemGroup | null => {
         const titleMatches = query ? group.title.toLowerCase().includes(query) : true;
         const matchingItems = group.items.filter((item) => {
           const statusMatches = statusFilter === 'all' || item.status === statusFilter;
@@ -192,9 +250,10 @@ export function App() {
         return {
           ...group,
           items: matchingItems,
+          fullItems: group.items,
         };
       })
-      .filter((group): group is ItemGroup => group !== null);
+      .filter((group): group is DisplayItemGroup => group !== null);
 
     if (sortBy === 'default') {
       return filtered;
@@ -202,8 +261,8 @@ export function App() {
 
     const sorted = [...filtered];
     sorted.sort((a, b) => {
-      const calcA = calculateGroupCost(a.items, todayStr);
-      const calcB = calculateGroupCost(b.items, todayStr);
+      const calcA = calculateGroupCost(a.fullItems, todayStr);
+      const calcB = calculateGroupCost(b.fullItems, todayStr);
 
       if (sortBy === 'daily-desc') {
         const valA = calcA.ok ? calcA.dailyCost : -Infinity;
@@ -216,13 +275,13 @@ export function App() {
         return valA - valB;
       }
       if (sortBy === 'newest') {
-        const dateA = a.items[0]?.purchaseDate ?? '';
-        const dateB = b.items[0]?.purchaseDate ?? '';
+        const dateA = a.fullItems[0]?.purchaseDate ?? '';
+        const dateB = b.fullItems[0]?.purchaseDate ?? '';
         return dateB.localeCompare(dateA);
       }
       if (sortBy === 'longest') {
-        const daysA = a.items.reduce((sum, item) => sum + (getUsageDays(item, todayStr) ?? 0), 0);
-        const daysB = b.items.reduce((sum, item) => sum + (getUsageDays(item, todayStr) ?? 0), 0);
+        const daysA = a.fullItems.reduce((sum, item) => sum + (getUsageDays(item, todayStr) ?? 0), 0);
+        const daysB = b.fullItems.reduce((sum, item) => sum + (getUsageDays(item, todayStr) ?? 0), 0);
         return daysB - daysA;
       }
       return 0;
@@ -296,6 +355,7 @@ export function App() {
         });
       }
 
+      let toastMsg: string;
       if (editingId) {
         nextItems = nextItems.map((entry) =>
           entry.id === editingId
@@ -313,7 +373,7 @@ export function App() {
               }
             : entry,
         );
-        pushToast({ message: `已更新「${draft.name}」` });
+        toastMsg = `已更新「${draft.name}」`;
       } else {
         const newItem: Item = {
           id: createId(),
@@ -329,10 +389,11 @@ export function App() {
           updatedAt: nowIso,
         };
         nextItems = [newItem, ...nextItems];
-        pushToast({ message: `已新增「${draft.name}」` });
+        toastMsg = `已新增「${draft.name}」`;
       }
 
       updateItems(nextItems);
+      pushToast({ message: toastMsg });
       setFormOpen(false);
       setEditingItem(null);
       setInitialReplacementOfId('');
@@ -390,12 +451,14 @@ export function App() {
   }, [items, updateItems, pushToast]);
 
   const handleImportItems = useCallback(
-    (imported: Item[], mode: 'replace' | 'merge') => {
+    (imported: Item[], mode: 'replace' | 'merge', skippedCount = 0) => {
       const snapshot = items;
+      const skippedSuffix = skippedCount > 0 ? `（跳过 ${skippedCount} 条异常记录）` : '';
+
       if (mode === 'replace') {
         updateItems(imported);
         pushToast({
-          message: `已导入 ${imported.length} 件物品（覆盖原有数据）`,
+          message: `已导入 ${imported.length} 件物品（覆盖原有数据）${skippedSuffix}`,
           action: snapshot.length
             ? { label: '撤销', onClick: () => updateItems(snapshot) }
             : undefined,
@@ -405,16 +468,22 @@ export function App() {
 
       const existingIds = new Set(items.map((item) => item.id));
       const newOnes = imported.filter((item) => !existingIds.has(item.id));
+      if (!newOnes.length) {
+        pushToast({
+          message: `文件中无新增记录（已忽略重复项）${skippedSuffix}`,
+        });
+        return;
+      }
       updateItems([...newOnes, ...items]);
       pushToast({
-        message: `已合并新增 ${newOnes.length} 件物品`,
+        message: `已合并新增 ${newOnes.length} 件物品${skippedSuffix}`,
         action: { label: '撤销', onClick: () => updateItems(snapshot) },
       });
     },
     [items, updateItems, pushToast],
   );
 
-  const handleLoadSample = useCallback(async () => {
+  const executeLoadSample = useCallback(async () => {
     try {
       const sample = await fetchDefaultTemplate();
       if (!sample.length) {
@@ -433,6 +502,22 @@ export function App() {
       pushToast({ message: '载入示例数据失败' });
     }
   }, [items, updateItems, pushToast]);
+
+  const handleLoadSample = useCallback(() => {
+    if (!items.length) {
+      void executeLoadSample();
+      return;
+    }
+    setConfirmState({
+      title: '载入默认示例数据？',
+      description: `此操作将使用示例数据覆盖当前全部 ${items.length} 件物品记录。载入后可短时间内点击通知栏撤销。`,
+      confirmLabel: '确认覆盖',
+      onConfirm: () => {
+        setConfirmState(null);
+        void executeLoadSample();
+      },
+    });
+  }, [items.length, executeLoadSample]);
 
   const handleExportJson = useCallback(() => {
     if (!items.length) return;
@@ -552,6 +637,7 @@ export function App() {
         initialReplacementOfId={initialReplacementOfId}
         items={items}
         itemsById={itemsById}
+        todayStr={todayStr}
         onClose={() => {
           setFormOpen(false);
           setEditingItem(null);
@@ -562,7 +648,7 @@ export function App() {
 
       <DataModal
         isOpen={dataModalOpen}
-        itemCount={items.length}
+        existingItems={items}
         onClose={() => setDataModalOpen(false)}
         onExportJson={handleExportJson}
         onImportItems={handleImportItems}

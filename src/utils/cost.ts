@@ -13,6 +13,7 @@ import {
   buildMonthlyTicks,
   daysBetween,
   parseDateAtMidnight,
+  toUtcDayMs,
   todayString,
 } from './date';
 
@@ -275,28 +276,41 @@ export function buildGroups(itemsList: Item[]): ItemGroup[] {
     const chain: Item[] = [];
     let current: Item | undefined = head;
     const loopGuard = new Set<string>();
-    while (current && !loopGuard.has(current.id)) {
+    while (current && !loopGuard.has(current.id) && !seen.has(current.id)) {
       chain.push(current);
       loopGuard.add(current.id);
       seen.add(current.id);
       current = current.replacementOfId ? byId.get(current.replacementOfId) : undefined;
     }
-    groups.push({
-      id: head.id,
-      head,
-      items: chain,
-      title: getGroupTitle(chain),
-    });
+    if (chain.length > 0) {
+      groups.push({
+        id: head.id,
+        head,
+        items: chain,
+        title: getGroupTitle(chain),
+      });
+    }
   }
 
   for (const item of itemsList) {
     if (!seen.has(item.id)) {
-      groups.push({
-        id: item.id,
-        head: item,
-        items: [item],
-        title: getGroupTitle([item]),
-      });
+      const chain: Item[] = [];
+      let current: Item | undefined = item;
+      const loopGuard = new Set<string>();
+      while (current && !loopGuard.has(current.id) && !seen.has(current.id)) {
+        chain.push(current);
+        loopGuard.add(current.id);
+        seen.add(current.id);
+        current = current.replacementOfId ? byId.get(current.replacementOfId) : undefined;
+      }
+      if (chain.length > 0) {
+        groups.push({
+          id: item.id,
+          head: item,
+          items: chain,
+          title: getGroupTitle(chain),
+        });
+      }
     }
   }
 
@@ -334,15 +348,19 @@ export function validateItemDraft(
   draft: ItemDraft,
   editingId: string | null,
   itemsById: Map<string, Item>,
+  today = todayString(),
 ): { ok: true } | { ok: false; message: string } {
   if (!draft.name.trim()) {
     return { ok: false, message: '请填写物品名称。' };
   }
-  if (!draft.purchaseDate) {
-    return { ok: false, message: '请填写买入日期。' };
+  if (!draft.purchaseDate || !parseDateAtMidnight(draft.purchaseDate)) {
+    return { ok: false, message: '请填写有效的买入日期。' };
   }
   if (draft.purchasePrice == null || !Number.isFinite(draft.purchasePrice) || draft.purchasePrice < 0) {
     return { ok: false, message: '买入价格必须是大于等于 0 的数字。' };
+  }
+  if (draft.status === 'active' && daysBetween(draft.purchaseDate, today) == null) {
+    return { ok: false, message: '使用中物品的买入日期不能晚于今天。' };
   }
   if (draft.replacementOfId) {
     if (draft.replacementOfId === editingId) {
@@ -351,11 +369,20 @@ export function validateItemDraft(
     if (wouldCreateCycle(itemsById, editingId, draft.replacementOfId)) {
       return { ok: false, message: '该接替关系会形成循环引用，请选择其他旧物。' };
     }
+    for (const entry of itemsById.values()) {
+      if (entry.id !== editingId && entry.replacementOfId === draft.replacementOfId) {
+        const targetName = itemsById.get(draft.replacementOfId)?.name ?? '该旧物';
+        return {
+          ok: false,
+          message: `旧物「${targetName}」已被「${entry.name}」接替，不能重复接替同一件旧物。`,
+        };
+      }
+    }
   }
 
   if (draft.status === 'sold') {
-    if (!draft.soldDate) {
-      return { ok: false, message: '已卖出状态需要填写卖出日期。' };
+    if (!draft.soldDate || !parseDateAtMidnight(draft.soldDate)) {
+      return { ok: false, message: '已卖出状态需要填写有效的卖出日期。' };
     }
     if (draft.soldPrice == null || !Number.isFinite(draft.soldPrice) || draft.soldPrice < 0) {
       return { ok: false, message: '已卖出状态需要填写有效的卖出价格。' };
@@ -367,8 +394,8 @@ export function validateItemDraft(
   }
 
   if (draft.status === 'retired') {
-    if (!draft.retiredDate) {
-      return { ok: false, message: '已退役状态需要填写退役日期。' };
+    if (!draft.retiredDate || !parseDateAtMidnight(draft.retiredDate)) {
+      return { ok: false, message: '已退役状态需要填写有效的退役日期。' };
     }
     const days = daysBetween(draft.purchaseDate, draft.retiredDate);
     if (days == null) {
@@ -381,7 +408,8 @@ export function validateItemDraft(
 
 /**
  * Optimized historical daily-cost series builder.
- * Pre-parses timestamps once per item instead of re-parsing Date objects inside the inner loop.
+ * Pre-parses UTC day timestamps once per item so DST never causes drift,
+ * and matches calculateGroupCost's >= 1 day floor.
  */
 export function buildGroupCostSeries(
   groupItems: Item[],
@@ -400,16 +428,16 @@ export function buildGroupCostSeries(
       const endStr = getItemEndDate(item, today);
       const endDate = parseDateAtMidnight(endStr);
       return {
-        purchaseMs: purchaseDate.getTime(),
+        purchaseMs: toUtcDayMs(purchaseDate),
         purchasePrice: item.purchasePrice,
         status: item.status,
-        soldMs: soldDate ? soldDate.getTime() : null,
+        soldMs: soldDate ? toUtcDayMs(soldDate) : null,
         soldPrice:
           item.status === 'sold' && typeof item.soldPrice === 'number' && Number.isFinite(item.soldPrice)
             ? item.soldPrice
             : 0,
-        retiredMs: retiredDate ? retiredDate.getTime() : null,
-        endMs: endDate ? endDate.getTime() : null,
+        retiredMs: retiredDate ? toUtcDayMs(retiredDate) : null,
+        endMs: endDate ? toUtcDayMs(endDate) : null,
       };
     })
     .filter((entry): entry is NonNullable<typeof entry> => entry !== null);
@@ -439,15 +467,15 @@ export function buildGroupCostSeries(
     dateSet.add(tick);
   }
 
-  const minMs = minDate.getTime();
-  const maxMs = maxDate.getTime();
+  const minMs = toUtcDayMs(minDate);
+  const maxMs = toUtcDayMs(maxDate);
   const sortedDates = Array.from(dateSet).sort();
   const series: GroupCostSeriesPoint[] = [];
 
   for (const dateStr of sortedDates) {
     const tDate = parseDateAtMidnight(dateStr);
     if (!tDate) continue;
-    const tMs = tDate.getTime();
+    const tMs = toUtcDayMs(tDate);
     if (tMs < minMs || tMs > maxMs) continue;
     if (tMs > groupEndMs) break;
 
@@ -467,7 +495,7 @@ export function buildGroupCostSeries(
         usageEndMs = item.retiredMs;
       }
 
-      const days = Math.max(0, Math.floor((usageEndMs - item.purchaseMs) / DAY_MS));
+      const days = Math.max(1, Math.round((usageEndMs - item.purchaseMs) / DAY_MS));
       totalDays += days;
     }
 

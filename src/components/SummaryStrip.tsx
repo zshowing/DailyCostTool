@@ -30,9 +30,9 @@ export function SummaryStrip({ summary, todayStr }: SummaryStripProps) {
         </div>
       </div>
 
-      {/* Single-elevation 4-column metric bar with hairline dividers (zero nested cards) */}
-      <div className="bg-white dark:bg-[#161B22] border border-slate-200 dark:border-slate-800 rounded-xl grid grid-cols-2 lg:grid-cols-4 divide-y sm:divide-y-0 lg:divide-x divide-slate-200 dark:divide-slate-800">
-        <div className="p-4 sm:p-5 border-r border-slate-200 dark:border-slate-800 lg:border-r-0">
+      {/* Single-elevation 4-column metric bar with crisp 1px grid hairlines across all breakpoints */}
+      <div className="bg-slate-200 dark:bg-slate-800 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden grid grid-cols-2 lg:grid-cols-4 gap-px">
+        <div className="p-4 sm:p-5 bg-white dark:bg-[#161B22]">
           <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
             在用物品日均支出
           </div>
@@ -45,7 +45,7 @@ export function SummaryStrip({ summary, todayStr }: SummaryStripProps) {
           </div>
         </div>
 
-        <div className="p-4 sm:p-5">
+        <div className="p-4 sm:p-5 bg-white dark:bg-[#161B22]">
           <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
             累计净投入
           </div>
@@ -57,7 +57,7 @@ export function SummaryStrip({ summary, todayStr }: SummaryStripProps) {
           </div>
         </div>
 
-        <div className="p-4 sm:p-5 border-r border-slate-200 dark:border-slate-800 lg:border-r-0 lg:border-t-0">
+        <div className="p-4 sm:p-5 bg-white dark:bg-[#161B22]">
           <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
             物品流转分布
           </div>
@@ -73,7 +73,7 @@ export function SummaryStrip({ summary, todayStr }: SummaryStripProps) {
           </div>
         </div>
 
-        <div className="p-4 sm:p-5 lg:border-t-0">
+        <div className="p-4 sm:p-5 bg-white dark:bg-[#161B22]">
           <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
             日均最划算物品
           </div>

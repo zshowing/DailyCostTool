@@ -183,7 +183,7 @@ export function Toolbar({
           /* Timeline View Controls */
           <div className="flex flex-1 items-center justify-between md:justify-end gap-2.5">
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              悬停或轻触时间线轨道查看历史日均成本曲线
+              支持 5 种时间线视角切换，点击「保存当前视图图片」即可导出高清 PNG
             </p>
             <button
               type="button"
@@ -192,7 +192,7 @@ export function Toolbar({
               className="min-h-[44px] md:min-h-[38px] px-3.5 inline-flex items-center gap-1.5 text-xs sm:text-sm font-medium bg-white dark:bg-[#161B22] border border-slate-200 dark:border-slate-800 rounded-lg text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors disabled:opacity-50 disabled:cursor-not-allowed whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Download className="w-4 h-4 text-teal-700 dark:text-teal-400" />
-              {isExportingTimeline ? '正在导出...' : '保存时间线图片'}
+              {isExportingTimeline ? '正在导出...' : '保存当前视图图片'}
             </button>
           </div>
         )}
